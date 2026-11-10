@@ -1,21 +1,27 @@
 """
 Milk Distributor ERP Runner
 ===========================
-Starts the ERP web server for PC & mobile browser access.
+Starts the unified FastAPI + PostgreSQL backend & frontend server
+for PC & mobile browser access.
 """
 
-import http.server
-import socketserver
 import os
 import sys
 import webbrowser
 import socket
+import uvicorn
+from dotenv import load_dotenv
 
+# Reconfigure stdout for UTF-8 on Windows
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 
-PORT = 8080
 DIRECTORY = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, DIRECTORY)
+load_dotenv(os.path.join(DIRECTORY, ".env"))
+
+PORT = int(os.getenv("API_PORT", "8000"))
+HOST = os.getenv("API_HOST", "0.0.0.0")
 
 def get_ip_address():
     try:
@@ -27,21 +33,16 @@ def get_ip_address():
     except Exception:
         return "127.0.0.1"
 
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=DIRECTORY, **kwargs)
-
-    def log_message(self, format, *args):
-        pass
-
 def main():
     os.chdir(DIRECTORY)
     local_ip = get_ip_address()
-    
+
     print("=" * 60)
-    print(">> Nikhil Milk Dairy ERP - Server Started")
+    print(">> Nikhil Milk Dairy ERP - Production Server Started")
+    print(">> Backend Engine: FastAPI + PostgreSQL 18")
     print("=" * 60)
     print(f"PC / Local Access   : http://localhost:{PORT}")
+    print(f"Admin Dashboard     : http://localhost:{PORT}/admin/")
     print(f"Phone / Wi-Fi Access: http://{local_ip}:{PORT}")
     print("=" * 60)
     print("Press Ctrl + C anytime to stop the server.")
@@ -52,10 +53,8 @@ def main():
     except Exception:
         pass
 
-    socketserver.TCPServer.allow_reuse_address = True
     try:
-        with socketserver.TCPServer(("0.0.0.0", PORT), Handler) as httpd:
-            httpd.serve_forever()
+        uvicorn.run("backend.server:app", host=HOST, port=PORT, reload=False, log_level="info")
     except KeyboardInterrupt:
         print("\nServer stopped.")
     except Exception as e:

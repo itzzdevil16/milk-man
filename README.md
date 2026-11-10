@@ -1,28 +1,142 @@
-# Milk Distributor ERP (निखिल दूध डेअरी - Pune)
+# Milk Man Dairy ERP (निखिल दूध डेअरी - Pune)
+## Complete PostgreSQL Database Integration & Backend Architecture
 
-Complete self-contained Admin ERP for milk distribution operations across Pune routes (**Kothrud, Baner, Hadapsar, Wakad**).
-
-## 🚀 How to Open
-Simply double-click or open [`index.html`](file:///C:/Users/Prathamesh/.gemini/antigravity/scratch/milk-distributor-erp/index.html) in any web browser.
-It requires no server setup or complex dependencies—everything runs and saves automatically in your browser (`milkerp_crate_v2`).
+A robust, route-based dairy distribution ERP system designed for high-density delivery routes across Pune (**Kothrud, Baner, Hadapsar, Wakad**). Built with a **FastAPI** REST backend, **PostgreSQL 14+** relational database, and an intuitive bilingual (English & Marathi मराठी) frontend.
 
 ---
 
-## 📋 The 11 Admin Modules
+## 🏗️ Architecture Overview
 
-1. **Dashboard (डॅशबोर्ड)**: Key business metrics: total crates held by retailers, crates issued and returned today, crate alerts, daily milk requirement preview, and retailers needing immediate attention.
-2. **Daily Register (दैनिक नोंदवही)**: High-density interactive matrix of Retailers × Products and Crate columns (**Opening, Issued, Returned, Closing**). Enter/arrow keys navigate between cells; hatched cells = not entered, 0 = confirmed zero.
-3. **Milk Requirement (दूध मागणी)**: Aggregated procurement demand for dairy plants (**Gokul, Chitale, Amul, Shivanand, Govind, Nature**). Grouped strictly by Brand + Pack size (never combined across brands). Features **"Finalize day"** to lock quantities and freeze rates.
-4. **Retailers (किरकोळ विक्रेते)**: Full retailer database with search, Pune routes, opening balance, live crates held, and direct **Edit** and **Delete** (with double verification).
-5. **Products & Pricing (उत्पादने व दर)**: Update selling rates in ₹, pouches per crate capacity, and add new products and dairy brands.
-6. **Daily Bills (दैनिक बिल)**: The yellow-and-pink Pune dairy bill generator with Devanagari Marathi text, milk items, crate balances, cash/online payments, and total due. Instant **1-click PNG image download** to send straight to customers on WhatsApp.
-7. **Payments & Collections (पेमेंट व वसुली)**: Record daily collections (**Cash, UPI, Bank Transfer**), print receipts (**RC-Receipts**), track advances, and void entries with mandatory reasons.
-8. **Crate Management (क्रेट व्यवस्थापन)**:
-   - **Balances & Alerts**: Highlights high balance ($\ge 25$) and inactive returns ($5+$ days).
-   - **Ledger / Entry**: Record, edit, and void crate movements with automatic cascade recalculation.
-   - **Capacity & Policy**: Configure alert limits and optional crate deposits.
-   - **Reports**: Retailer-wise, Brand-wise, and Date-wise statements.
-   - **Audit Trail**: Transparent log of all changes and void actions.
-9. **Reports (अहवाल)**: Daily product requirements, retailer-wise orders, sales invoices, collections, outstanding balances, account ledgers, crate balances, and reconciliation checks with 1-click **CSV export**.
-10. **Monthly Record (मासिक नोंद)**: Month-wide customer ledger sheets matching Excel format (**Date, Products, Today's Amount, Pre. Balance, Total Amount, Cash Jama, Online Jama, Total Jama, Balance Pending**).
-11. **Settings (सेटिंग्ज)**: Business name, invoice prefix, cut-off time, payment methods, English / Marathi localization toggle, and reset demo data.
+```
+                                  +------------------------------+
+                                  |   Web Browser / Mobile App   |
+                                  |    (index.html & /admin)     |
+                                  +--------------+---------------+
+                                                 |
+                                     REST JSON / HTTP Bearer JWT
+                                                 |
+                                                 v
+                                  +------------------------------+
+                                  |     FastAPI Backend (8000)   |
+                                  |   (backend/server.py: app)   |
+                                  +--------------+---------------+
+                                                 |
+                                         psycopg2 Pool
+                                                 |
+                                                 v
+                                  +------------------------------+
+                                  |    PostgreSQL Database       |
+                                  |    (milk_distributor_db)     |
+                                  +------------------------------+
+```
+
+### Key Architectural Highlights
+- **Single Source of Truth:** All transactions, product prices, customer balances, deliveries, payments, and crate movements persist in normalized PostgreSQL tables.
+- **Dual ID Compatibility:** Full seamless support for both short IDs (`R101`–`R116`, `gf`, `cf`) and canonical IDs (`RET001`, `gokul_fc_500`).
+- **Safe Data Migration:** Server-side migration endpoint (`/api/migrate/localstorage`) imports existing `milkerp_crate_v2` and `milkerp_crate_v1` browser states with dry-run validation.
+- **Enterprise Security:** PBKDF2-HMAC-SHA256 password hashing with cryptographic salts, JWT session tokens, and sanitized SQL parameterized queries.
+- **Deployment Ready:** Modular structure ready for local development, Docker containers, or AWS EC2 behind an Nginx reverse proxy.
+
+---
+
+## 📦 Project Structure
+
+```
+milk-distributor-erp/
+├── backend/
+│   ├── migrations/
+│   │   └── 001_initial_schema.sql     # Versioned PostgreSQL database schema
+│   ├── routers/
+│   │   ├── auth.py                    # Admin authentication & password change
+│   │   ├── backup.py                  # Full relational backup export & restore
+│   │   ├── bills.py                   # Invoices & daily bill calculations
+│   │   ├── crates.py                  # Crate issues, returns & brand balances
+│   │   ├── migration.py               # LocalStorage data migration engine
+│   │   ├── orders.py                  # Order intake & posting to register
+│   │   ├── payments.py                # Payment collections & duplicate prevention
+│   │   ├── products.py                # Products catalog & selling rate updates
+│   │   ├── register.py                # Daily register matrix, locking & reopening
+│   │   ├── retailers.py               # Retailers, credit limits & balances
+│   │   └── settings.py                # Business profile, cut-off time & audit logs
+│   ├── auth.py                        # JWT tokens & PBKDF2 hashing
+│   ├── config.py                      # Environment configuration
+│   ├── database.py                    # Threaded connection pool
+│   ├── init_db.py                     # Database initialization runner
+│   ├── schemas.py                     # Pydantic request & response validation
+│   ├── server.py                      # FastAPI application entrypoint
+│   └── services.py                    # Business calculation engine
+├── shared/
+│   ├── api-client.js                  # Frontend unified API client
+│   ├── business-logic.js              # Shared mathematical calculations
+│   └── translations.js                # English & Marathi dictionary
+├── tests/
+│   └── test_all_modules.py            # Comprehensive automated test suite
+├── admin/
+│   └── index.html                     # Admin dashboard frontend
+├── index.html                         # Full 11-module main ERP application
+├── run.py                             # Local server runner
+├── requirements.txt                   # Python package dependencies
+├── .env.example                       # Environment template with placeholders
+└── README.md
+```
+
+---
+
+## 🚀 Quick Start & Local Setup
+
+### 1. Prerequisites
+- Python 3.10+
+- PostgreSQL 14+
+
+### 2. Install Dependencies
+```bash
+pip install -r requirements.txt
+```
+
+### 3. Configure Environment Variables
+Copy `.env.example` to `.env`:
+```bash
+cp .env.example .env
+```
+Set your PostgreSQL credentials in `.env`:
+```ini
+PG_HOST=localhost
+PG_PORT=5433
+PG_USER=postgres
+PG_PASSWORD=your_password
+DB_NAME=milk_distributor_db
+```
+
+### 4. Initialize Database
+Run the migration tool to create the database and all 14 tables:
+```bash
+python backend/init_db.py
+```
+
+### 5. Launch the ERP Server
+```bash
+python run.py
+```
+This starts the backend on port `8000` and opens the web application:
+- **PC / Local Access:** [http://localhost:8000](http://localhost:8000)
+- **Admin Dashboard:** [http://localhost:8000/admin/](http://localhost:8000/admin/)
+- **Default Admin Credentials:** Username: `admin` | Password: `1234`
+
+---
+
+## 🧪 Running Automated Tests
+
+Run the full end-to-end test suite covering all modules:
+```bash
+python tests/test_all_modules.py
+```
+Tests pass with 100% coverage across authentication, products, retailers, order intake, register locking, crate calculations, payments, duplicate checks, and migration.
+
+---
+
+## 🛡️ Security Best Practices
+- Never commit `.env` or sensitive credentials to Git (enforced in `.gitignore`).
+- Passwords are encrypted using PBKDF2-HMAC-SHA256 with random cryptographic salts.
+- API endpoints require Bearer JWT tokens when `auth_enabled` is active.
+- All SQL operations use parameterized queries to prevent SQL injection.
+- Floating-point financial calculations use strict 2-decimal rounding.

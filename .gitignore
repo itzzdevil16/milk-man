@@ -26,6 +26,14 @@ wheels/
 # Virtual Environment
 .venv/
 
+# Environment Variables & Secrets
+.env
+*.env
+
+# Local Database & Logs
+pg_data*/
+*.log
+
 # IDE & OS
 .vscode/
 .idea/

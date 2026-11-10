@@ -1,6 +1,7 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Milk Distributor ERP – Simple & Fast</title>
 <!-- SheetJS for real .xlsx Excel generation & reading -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="../shared/api-client.js"></script>
 <style>
 :root{--bg:#f8faf8;--sf:#ffffff;--tx:#111827;--mu:#64748b;--bd:#e2e8f0;--g:#14532d;--gl:#dcfce7;--gdark:#0f3f22;--rd:#b91c1c;--rl:#fee2e2;--am:#b45309;--al:#fef3c7;box-sizing:border-box}
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f172a;--sf:#1e293b;--tx:#f8fafc;--mu:#94a3b8;--bd:#334155;--g:#22c55e;--gl:#14532d;--gdark:#15803d;--rd:#f87171;--rl:#450a0a;--am:#fbbf24;--al:#451a03;color-scheme:dark}}
@@ -155,17 +156,56 @@ function save() {
 }
 
 async function syncToPostgres() {
+  if (typeof ApiClient === 'undefined') return;
   try {
-    await fetch('http://localhost:8000/api/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prod: S.prod, ret: S.ret, cfg: S.cfg })
-    });
+    await ApiClient.syncAll(S);
+  } catch(e) {}
+}
+
+async function hydrateFromPostgres() {
+  if (typeof ApiClient === 'undefined') return;
+  try {
+    const health = await ApiClient.checkHealth();
+    if (!health.ok) return;
+
+    const [prodsRes, retsRes] = await Promise.all([
+      ApiClient.getProducts(),
+      ApiClient.getRetailers()
+    ]);
+
+    let updated = false;
+    if (prodsRes.ok && prodsRes.data && prodsRes.data.length > 0) {
+      S.prod = prodsRes.data.map(p => ({
+        id: p.id,
+        brand: p.brand,
+        name: p.name,
+        mr: p.name_mr || p.name,
+        cap: p.pouches_per_crate,
+        rate: parseFloat(p.rate)
+      }));
+      updated = true;
+    }
+    if (retsRes.ok && retsRes.data && retsRes.data.length > 0) {
+      S.ret = retsRes.data.map(r => ({
+        id: r.id,
+        name: r.name,
+        route: r.route,
+        mob: r.phone || '',
+        prevOut: parseFloat(r.opening_balance || 0),
+        open: r.initial_crates || { Gokul: 10, Chitale: 8, Amul: 4, Shivanand: 2 }
+      }));
+      updated = true;
+    }
+    if (updated) {
+      try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
+      if (typeof go === 'function') go();
+    }
   } catch(e) {}
 }
 
 S = load() || seed();
 fix();
+hydrateFromPostgres();
 
 const toast = m => {
   const t = $('#toast');

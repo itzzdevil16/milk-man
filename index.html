@@ -1,6 +1,7 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Milk Distribution ERP – Crate & Excel Ledger Management</title>
 <!-- SheetJS for real .xlsx Excel generation & reading -->
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="shared/api-client.js"></script>
 <!-- Google Fonts for Professional & Aesthetic Dairy Typography -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -716,34 +717,102 @@ function save() {
 }
 
 async function syncToPostgres() {
+  if (typeof ApiClient === 'undefined') return;
   try {
-    const res = await fetch('http://localhost:8000/api/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prod: S.prod, ret: S.ret, cfg: S.cfg })
-    });
-    if (res.ok) pgStatus = 'connected';
+    const res = await ApiClient.syncAll(S);
+    if (res.ok) {
+      pgStatus = 'connected';
+      updatePgBadge('🟢 PostgreSQL Synced', true);
+    } else {
+      pgStatus = 'offline';
+      updatePgBadge('🟠 PostgreSQL Offline', false);
+    }
   } catch (e) {
     pgStatus = 'offline';
+    updatePgBadge('🟠 PostgreSQL Offline', false);
+  }
+}
+
+function updatePgBadge(text, isOk) {
+  const badge = $('#pgBadge');
+  if (badge) {
+    badge.innerHTML = text;
+    badge.className = isOk ? 'pill' : 'pill a';
   }
 }
 
 async function checkPG() {
+  if (typeof ApiClient === 'undefined') return;
   try {
-    const res = await fetch('http://localhost:8000/api/health');
+    const res = await ApiClient.checkHealth();
     if (res.ok) {
       pgStatus = 'connected';
-      const badge = $('#pgBadge');
-      if (badge) {
-        badge.innerHTML = '🟢 PostgreSQL Connected';
-        badge.className = 'pill';
-      }
+      updatePgBadge('🟢 PostgreSQL Connected', true);
+    } else {
+      pgStatus = 'offline';
+      updatePgBadge('🟠 PostgreSQL Offline', false);
     }
   } catch (e) {
     pgStatus = 'offline';
+    updatePgBadge('🟠 PostgreSQL Offline', false);
   }
 }
 setInterval(checkPG, 15000);
+
+async function hydrateFromPostgres() {
+  if (typeof ApiClient === 'undefined') return;
+  try {
+    const health = await ApiClient.checkHealth();
+    if (!health.ok) return;
+
+    const [prodsRes, retsRes, setRes] = await Promise.all([
+      ApiClient.getProducts(),
+      ApiClient.getRetailers(),
+      ApiClient.getSettings()
+    ]);
+
+    let updated = false;
+    if (prodsRes.ok && prodsRes.data && prodsRes.data.length > 0) {
+      S.prod = prodsRes.data.map(p => ({
+        id: p.id,
+        brand: p.brand,
+        name: p.name,
+        mr: p.name_mr || p.name,
+        cap: p.pouches_per_crate,
+        rate: parseFloat(p.rate)
+      }));
+      updated = true;
+    }
+    if (retsRes.ok && retsRes.data && retsRes.data.length > 0) {
+      S.ret = retsRes.data.map(r => ({
+        id: r.id,
+        name: r.name,
+        route: r.route,
+        mob: r.phone || '',
+        prevOut: parseFloat(r.opening_balance || 0),
+        open: r.initial_crates || { Gokul: 10, Chitale: 8, Amul: 4, Shivanand: 2 }
+      }));
+      updated = true;
+    }
+    if (setRes.ok && setRes.data) {
+      const cfg = setRes.data;
+      S.cfg.biz = cfg.distributor_name || S.cfg.biz;
+      if (cfg.cut_off_time) S.cfg.cut = String(cfg.cut_off_time).slice(0, 5);
+      if (cfg.crate_alert_high) S.cfg.hi = cfg.crate_alert_high;
+      if (cfg.days_alert_no_return) S.cfg.days = cfg.days_alert_no_return;
+      updated = true;
+    }
+
+    if (updated) {
+      try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
+      if (typeof go === 'function') go();
+    } else {
+      await ApiClient.migrateLocalStorage(S, false);
+    }
+  } catch(err) {
+    console.warn('PostgreSQL hydration fallback:', err);
+  }
+}
 
 S = load() || seed();
 fix();
@@ -753,6 +822,7 @@ if (S && S.cfg && S.cfg.auth && !localStorage.getItem('milk_auth_initialized')) 
   save();
 }
 checkPG();
+hydrateFromPostgres();
 
 const log = (a, d, why) => { S.audit.unshift({ t: new Date().toLocaleString('en-IN'), a, d, why: why || '' }); };
 const toast = m => {
@@ -877,17 +947,29 @@ function checkLoginSession() {
   return isLoggedIn || sessionStorage.getItem('milk_logged_in') === '1';
 }
 
-function handleLoginSubmit(e) {
+async function handleLoginSubmit(e) {
   if (e && e.preventDefault) e.preventDefault();
   const uInput = $('#loginUser');
   const pInput = $('#loginPass');
   const u = uInput ? uInput.value.trim() : '';
   const p = pInput ? pInput.value : '';
 
-  const cfgUser = (S.cfg.auth.user || 'admin').trim();
-  const cfgPass = String(S.cfg.auth.pass || '1234');
+  let authenticated = false;
+  if (typeof ApiClient !== 'undefined') {
+    const res = await ApiClient.login(u, p);
+    if (res.ok) {
+      authenticated = true;
+    }
+  }
 
-  if (u.toLowerCase() === cfgUser.toLowerCase() && p === cfgPass) {
+  // Fallback to local config if offline or local auth
+  const cfgUser = (S && S.cfg && S.cfg.auth && S.cfg.auth.user ? S.cfg.auth.user : 'admin').trim();
+  const cfgPass = String(S && S.cfg && S.cfg.auth && S.cfg.auth.pass ? S.cfg.auth.pass : '1234');
+  if (!authenticated && u.toLowerCase() === cfgUser.toLowerCase() && p === cfgPass) {
+    authenticated = true;
+  }
+
+  if (authenticated) {
     isLoggedIn = true;
     loginErrorMsg = '';
     try { sessionStorage.setItem('milk_logged_in', '1'); } catch(err) {}
@@ -904,6 +986,7 @@ function handleLoginSubmit(e) {
 function handleLogout() {
   if (!confirm(S.cfg.mr ? 'तुम्हाला खरंच लॉगआउट करायचे आहे का?' : 'Are you sure you want to log out?')) return;
   isLoggedIn = false;
+  if (typeof ApiClient !== 'undefined') ApiClient.clearToken();
   try { sessionStorage.removeItem('milk_logged_in'); } catch(err) {}
   toast('लॉगआउट झाले / Logged out');
   go();

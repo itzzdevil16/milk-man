@@ -1,64 +1,86 @@
 -- ============================================================================
--- Milk Distributor ERP & Customer Ordering App - Database Schema (Supabase)
--- Route-based Distribution (Pune: Kothrud, Baner, Hadapsar, Wakad)
+-- Milk Distributor ERP Database Schema
+-- Compatible with PostgreSQL 14+ / Supabase / AWS RDS
 -- ============================================================================
 
--- Enable UUID extension
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+-- Schema migrations tracking table
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    applied_at TIMESTAMPTZ DEFAULT NOW()
+);
 
--- 1. SETTINGS TABLE
+-- 1. SYSTEM SETTINGS
 CREATE TABLE IF NOT EXISTS system_settings (
     id TEXT PRIMARY KEY DEFAULT 'global',
-    distributor_name TEXT NOT NULL DEFAULT 'Pune Fresh Milk Distributors',
-    distributor_phone TEXT NOT NULL DEFAULT '+91 9876543210',
+    distributor_name TEXT NOT NULL DEFAULT 'निखिल दुध डेअरी (Nikhil Milk Dairy Pune)',
+    distributor_phone TEXT DEFAULT '+91 98220 11223',
     distributor_address TEXT DEFAULT 'Shop 12, Market Yard, Pune, Maharashtra',
-    cut_off_time TIME NOT NULL DEFAULT '18:00:00',
+    cut_off_time TIME NOT NULL DEFAULT '16:00:00',
     currency_symbol TEXT NOT NULL DEFAULT '₹',
     default_crate_deposit NUMERIC(10,2) DEFAULT 0.00,
     upi_vpa TEXT DEFAULT 'milkdistributor@upi',
-    upi_payee_name TEXT DEFAULT 'Milk Distributor Pune',
+    upi_payee_name TEXT DEFAULT 'Nikhil Milk Dairy Pune',
+    crate_alert_high INTEGER DEFAULT 25,
+    days_alert_no_return INTEGER DEFAULT 5,
+    invoice_prefix TEXT DEFAULT 'INV',
+    payment_modes TEXT DEFAULT 'Cash,UPI,Bank Transfer,Cheque,Other',
+    auto15_enabled BOOLEAN DEFAULT true,
+    auth_enabled BOOLEAN DEFAULT true,
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 2. PRODUCTS TABLE
+-- 2. ADMIN USERS & AUTHENTICATION
+CREATE TABLE IF NOT EXISTS admin_users (
+    id SERIAL PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'admin',
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    last_login TIMESTAMPTZ
+);
+
+-- 3. PRODUCTS CATALOG
 CREATE TABLE IF NOT EXISTS products (
-    id TEXT PRIMARY KEY, -- e.g., 'gokul_fc_500'
-    brand TEXT NOT NULL,  -- 'Gokul', 'Amul', 'Warana'
-    name TEXT NOT NULL,   -- 'Gokul Full Cream 500ml'
-    name_mr TEXT NOT NULL,-- 'गोकुळ फुल क्रीम ५०० मि.ली.'
-    pack_size TEXT NOT NULL, -- '500ml', '1L'
-    rate NUMERIC(10,2) NOT NULL,
-    pouches_per_crate INTEGER NOT NULL,
+    id TEXT PRIMARY KEY,
+    brand TEXT NOT NULL,
+    name TEXT NOT NULL,
+    name_mr TEXT,
+    pack_size TEXT DEFAULT '500ml',
+    rate NUMERIC(10,2) NOT NULL CHECK (rate >= 0),
+    pouches_per_crate INTEGER NOT NULL DEFAULT 12 CHECK (pouches_per_crate > 0),
     is_active BOOLEAN NOT NULL DEFAULT true,
     display_order INTEGER DEFAULT 0,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 3. RETAILERS TABLE
+-- 4. RETAILERS & CUSTOMERS
 CREATE TABLE IF NOT EXISTS retailers (
-    id TEXT PRIMARY KEY, -- e.g., 'RET001' or UUID
+    id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    shop_name TEXT NOT NULL,
-    phone TEXT NOT NULL UNIQUE,
-    route TEXT NOT NULL, -- 'Kothrud', 'Baner', 'Hadapsar', 'Wakad'
+    shop_name TEXT,
+    phone TEXT,
+    route TEXT NOT NULL DEFAULT 'Kothrud',
     address TEXT,
     credit_limit NUMERIC(10,2) DEFAULT 10000.00,
     opening_balance NUMERIC(10,2) DEFAULT 0.00,
+    initial_crates JSONB DEFAULT '{"Gokul": 10, "Chitale": 8, "Amul": 4, "Shivanand": 2}'::jsonb,
     is_active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 4. ORDERS TABLE (Intake)
+-- 5. ORDERS (Order Intake)
 CREATE TABLE IF NOT EXISTS orders (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id TEXT PRIMARY KEY,
     retailer_id TEXT NOT NULL REFERENCES retailers(id) ON DELETE RESTRICT,
     order_date DATE NOT NULL DEFAULT CURRENT_DATE,
     order_time TIME NOT NULL DEFAULT CURRENT_TIME,
-    source TEXT NOT NULL CHECK (source IN ('App', 'Phone', 'WhatsApp', 'Manual')),
+    source TEXT NOT NULL DEFAULT 'App' CHECK (source IN ('App', 'Phone', 'WhatsApp', 'Manual')),
     status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending', 'Posted', 'Cancelled')),
-    items JSONB NOT NULL, -- {"gokul_fc_500": 24, "amul_gold_500": 10}
+    items JSONB NOT NULL,
     is_late BOOLEAN NOT NULL DEFAULT false,
     posted_to_register BOOLEAN NOT NULL DEFAULT false,
     note TEXT,
@@ -66,13 +88,13 @@ CREATE TABLE IF NOT EXISTS orders (
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 5. DAILY REGISTER (Single source of truth for deliveries)
+-- 6. DAILY REGISTER
 CREATE TABLE IF NOT EXISTS daily_register (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    register_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    id SERIAL PRIMARY KEY,
+    register_date DATE NOT NULL,
     retailer_id TEXT NOT NULL REFERENCES retailers(id) ON DELETE RESTRICT,
     product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
-    ordered_pouches INTEGER, -- NULL means blank/not entered, 0 means confirmed 0
+    ordered_pouches INTEGER DEFAULT 0,
     is_zero_confirmed BOOLEAN DEFAULT false,
     locked BOOLEAN DEFAULT false,
     created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -80,12 +102,43 @@ CREATE TABLE IF NOT EXISTS daily_register (
     UNIQUE(register_date, retailer_id, product_id)
 );
 
--- 6. CRATE MOVEMENTS & BALANCES (Per Retailer & Per Brand)
-CREATE TABLE IF NOT EXISTS crate_records (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    record_date DATE NOT NULL DEFAULT CURRENT_DATE,
+-- 7. FROZEN RATE SNAPSHOTS & FINALIZED DATES
+CREATE TABLE IF NOT EXISTS daily_rate_snapshots (
+    register_date DATE NOT NULL,
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    rate NUMERIC(10,2) NOT NULL,
+    PRIMARY KEY (register_date, product_id)
+);
+
+CREATE TABLE IF NOT EXISTS finalized_dates (
+    register_date DATE PRIMARY KEY,
+    finalized_at TIMESTAMPTZ DEFAULT NOW(),
+    finalized_by TEXT DEFAULT 'admin',
+    is_finalized BOOLEAN DEFAULT true
+);
+
+-- 8. CRATE TRANSACTIONS & MOVEMENTS
+CREATE TABLE IF NOT EXISTS crate_transactions (
+    id SERIAL PRIMARY KEY,
+    record_date DATE NOT NULL,
     retailer_id TEXT NOT NULL REFERENCES retailers(id) ON DELETE RESTRICT,
-    brand TEXT NOT NULL, -- 'Gokul', 'Amul', 'Warana'
+    brand TEXT NOT NULL DEFAULT 'Total',
+    issued_crates INTEGER NOT NULL DEFAULT 0,
+    returned_crates INTEGER NOT NULL DEFAULT 0,
+    loose_pouches INTEGER NOT NULL DEFAULT 0,
+    capacity INTEGER NOT NULL DEFAULT 12,
+    source TEXT DEFAULT 'register',
+    note TEXT,
+    is_void BOOLEAN DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Aggregated daily crate balances
+CREATE TABLE IF NOT EXISTS crate_records (
+    id SERIAL PRIMARY KEY,
+    record_date DATE NOT NULL,
+    retailer_id TEXT NOT NULL REFERENCES retailers(id) ON DELETE RESTRICT,
+    brand TEXT NOT NULL,
     opening_crates INTEGER NOT NULL DEFAULT 0,
     issued_crates INTEGER NOT NULL DEFAULT 0,
     returned_crates INTEGER NOT NULL DEFAULT 0,
@@ -95,71 +148,60 @@ CREATE TABLE IF NOT EXISTS crate_records (
     UNIQUE(record_date, retailer_id, brand)
 );
 
--- 7. DAILY BILLS / INVOICES
+-- 9. DAILY BILLS & INVOICES
 CREATE TABLE IF NOT EXISTS daily_bills (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    invoice_number TEXT NOT NULL UNIQUE, -- e.g. INV-20261022-RET001
-    bill_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    id SERIAL PRIMARY KEY,
+    invoice_number TEXT NOT NULL UNIQUE,
+    bill_date DATE NOT NULL,
     retailer_id TEXT NOT NULL REFERENCES retailers(id) ON DELETE RESTRICT,
-    line_items JSONB NOT NULL, -- [{productId, name, qty, rate, amount}]
-    milk_total NUMERIC(10,2) NOT NULL,
-    prev_outstanding NUMERIC(10,2) NOT NULL,
-    today_bill NUMERIC(10,2) NOT NULL,
+    line_items JSONB NOT NULL,
+    milk_total NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+    prev_outstanding NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+    today_bill NUMERIC(10,2) NOT NULL DEFAULT 0.00,
     paid_amount NUMERIC(10,2) NOT NULL DEFAULT 0.00,
-    balance_due NUMERIC(10,2) NOT NULL,
-    is_finalized BOOLEAN DEFAULT true,
-    created_at TIMESTAMPTZ DEFAULT NOW()
+    balance_due NUMERIC(10,2) NOT NULL DEFAULT 0.00,
+    is_finalized BOOLEAN DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    UNIQUE(bill_date, retailer_id)
 );
 
--- 8. PAYMENTS & COLLECTIONS
+-- 10. PAYMENTS & COLLECTIONS
 CREATE TABLE IF NOT EXISTS payments (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id SERIAL PRIMARY KEY,
     receipt_no TEXT NOT NULL UNIQUE,
-    payment_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    payment_date DATE NOT NULL,
     retailer_id TEXT NOT NULL REFERENCES retailers(id) ON DELETE RESTRICT,
     amount NUMERIC(10,2) NOT NULL CHECK (amount > 0),
-    payment_mode TEXT NOT NULL CHECK (payment_mode IN ('Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Other')),
+    payment_mode TEXT NOT NULL CHECK (payment_mode IN ('Cash', 'UPI', 'Bank Transfer', 'Cheque', 'Other', 'Online')),
     upi_ref TEXT,
     status TEXT NOT NULL DEFAULT 'Confirmed' CHECK (status IN ('Confirmed', 'Pending Verification', 'Voided')),
+    allocation TEXT DEFAULT 'Account',
     void_reason TEXT,
     notes TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- 9. AUDIT LOGS
+-- 11. AUDIT LOGS
 CREATE TABLE IF NOT EXISTS audit_logs (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    action TEXT NOT NULL, -- 'REOPEN_DAY', 'VOID_PAYMENT', 'EDIT_PRICE', 'POST_REGISTER'
-    performed_by TEXT NOT NULL DEFAULT 'Staff',
+    id SERIAL PRIMARY KEY,
+    action TEXT NOT NULL,
+    performed_by TEXT NOT NULL DEFAULT 'Admin',
     details JSONB,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- ============================================================================
--- SEED INITIAL PRODUCTS & SETTINGS
--- ============================================================================
+-- Indexes
+CREATE INDEX IF NOT EXISTS idx_daily_reg_date ON daily_register(register_date);
+CREATE INDEX IF NOT EXISTS idx_daily_reg_ret ON daily_register(retailer_id);
+CREATE INDEX IF NOT EXISTS idx_crate_tx_date ON crate_transactions(record_date);
+CREATE INDEX IF NOT EXISTS idx_crate_tx_ret ON crate_transactions(retailer_id);
+CREATE INDEX IF NOT EXISTS idx_bills_date ON daily_bills(bill_date);
+CREATE INDEX IF NOT EXISTS idx_bills_ret ON daily_bills(retailer_id);
+CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(payment_date);
+CREATE INDEX IF NOT EXISTS idx_payments_ret ON payments(retailer_id);
+CREATE INDEX IF NOT EXISTS idx_orders_date ON orders(order_date);
+CREATE INDEX IF NOT EXISTS idx_orders_ret ON orders(retailer_id);
 
-INSERT INTO system_settings (id, distributor_name, cut_off_time, upi_vpa, upi_payee_name)
-VALUES ('global', 'Pune Dudh Vitran ERP', '18:00:00', 'pune.milkdist@upi', 'Pune Milk Distributors')
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO products (id, brand, name, name_mr, pack_size, rate, pouches_per_crate, display_order) VALUES
-('gokul_fc_500', 'Gokul', 'Gokul Full Cream 500ml', 'गोकुळ फुल क्रीम ५०० मि.ली.', '500ml', 30.00, 12, 1),
-('gokul_toned_1l', 'Gokul', 'Gokul Toned 1L', 'गोकुळ टोन्ड १ लिटर', '1L', 56.00, 10, 2),
-('amul_taaza_500', 'Amul', 'Amul Taaza 500ml', 'अमूल ताजा ५०० मि.ली.', '500ml', 29.00, 10, 3),
-('amul_gold_500', 'Amul', 'Amul Gold 500ml', 'अमूल गोल्ड ५०० मि.ली.', '500ml', 33.00, 10, 4),
-('warana_std_500', 'Warana', 'Warana Standard 500ml', 'वारणा स्टँडर्ड ५०० मि.ली.', '500ml', 28.00, 12, 5)
-ON CONFLICT (id) DO NOTHING;
-
--- Sample Pune Retailers
-INSERT INTO retailers (id, name, shop_name, phone, route, address) VALUES
-('RET001', 'Ramesh Patil', 'Mahesh Dairy', '9822011223', 'Kothrud', 'Paud Road, Kothrud, Pune'),
-('RET002', 'Suresh Jadhav', 'Om Sai Super Market', '9822044556', 'Baner', 'Near Pan Card Club, Baner, Pune'),
-('RET003', 'Ganesh Shinde', 'Shree Ganesh Kirana', '9822077889', 'Hadapsar', 'Gadital, Hadapsar, Pune'),
-('RET004', 'Vikas More', 'Balaji Provisions', '9822099001', 'Wakad', 'Datta Mandir Road, Wakad, Pune')
-ON CONFLICT (id) DO NOTHING;
-
--- Enable Realtime on key tables for live sync
-ALTER PUBLICATION supabase_realtime ADD TABLE orders;
-ALTER PUBLICATION supabase_realtime ADD TABLE daily_register;
-ALTER PUBLICATION supabase_realtime ADD TABLE payments;
+-- Register migration 001
+INSERT INTO schema_migrations (version, name) VALUES (1, '001_initial_schema')
+ON CONFLICT (version) DO NOTHING;
