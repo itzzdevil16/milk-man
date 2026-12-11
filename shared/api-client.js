@@ -8,12 +8,16 @@
 
   function resolveApiBase() {
     if (typeof window !== 'undefined' && window.location) {
-      if (window.location.port === '8000') {
-        return window.location.origin;
-      }
-      const host = window.location.hostname || 'localhost';
       const protocol = window.location.protocol || 'http:';
-      return `${protocol}//${host}:8000`;
+      const host = window.location.hostname || 'localhost';
+      const port = window.location.port || '';
+      if (protocol === 'file:') {
+        return 'http://localhost:8000';
+      }
+      if ((host === 'localhost' || host === '127.0.0.1') && port && port !== '8000' && port !== '80' && port !== '443') {
+        return `${protocol}//${host}:8000`;
+      }
+      return window.location.origin;
     }
     return 'http://localhost:8000';
   }
