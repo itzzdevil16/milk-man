@@ -403,6 +403,8 @@ tr:hover td {
 .reg input.e {
   background: repeating-linear-gradient(45deg, var(--hat), var(--hat) 4px, var(--sf) 4px, var(--sf) 8px);
 }
+.brand-sep { border-left: 2px solid var(--bd) !important; }
+.brand-hd { text-align: center; font-weight: 700; background: var(--sf); border-left: 2px solid var(--bd); }
 .g { border-left: 3px solid var(--g); }
 tfoot td {
   position: sticky;
@@ -457,6 +459,27 @@ tfoot td {
 .bill td, .bill th {
   border-color: #d5cbbe;
   color: #111111;
+}
+.bills-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+.bill-card {
+  background: var(--sf);
+  border: 1px solid var(--bd);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-sm);
+}
+@media (max-width: 520px) {
+  .bills-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 dialog {
@@ -696,6 +719,8 @@ function seed() {
     tx,
     orders: o,
     pay,
+    retRates: {},
+    regBrands: ['Gokul', 'Chitale', 'Amul', 'Shivanand'],
     audit: [],
     seq: id + 50,
     cfg: { hi: 25, days: 5, dep: 0, mr: 0, cut: '16:00', biz: 'निखिल दुध डेअरी (Nikhil Milk Dairy Pune)', pre: 'INV', pm: 'Cash,UPI,Bank Transfer,Cheque,Other', auto15: 1, lastAuto15: '', lastAutoType: '', autoHistory: [], auth: { enabled: 1, user: 'admin', pass: '1234' } }
@@ -779,7 +804,8 @@ async function hydrateFromPostgres() {
         name: p.name,
         mr: p.name_mr || p.name,
         cap: p.pouches_per_crate,
-        rate: parseFloat(p.rate)
+        rate: parseFloat(p.rate),
+        isActive: p.is_active !== false
       }));
       updated = true;
     }
@@ -834,7 +860,8 @@ const toast = m => {
 };
 
 // ---- Business calculations ----
-const act = () => S.tx.filter(t => !t.void), RT = id => S.ret.find(r => r.id == id) || { name: id, route: '', open: {}, prevOut: 0 }, brandCap = b => { const p = S.prod.find(p => p.brand == b); return p ? p.cap : 12; };
+const activeProds = () => (S.prod || []).filter(p => p.isActive !== false && p.is_active !== false);
+const act = () => S.tx.filter(t => !t.void), RT = id => S.ret.find(r => r.id == id) || { name: id, route: '', open: {}, prevOut: 0 }, brandCap = b => { const p = activeProds().find(p => p.brand == b) || S.prod.find(p => p.brand == b); return p ? p.cap : 12; };
 const bal = (r, b, d, inc) => { const rt = RT(r); return (rt.open && rt.open[b] || 0) + act().filter(t => t.r == r && t.b == b && (inc ? t.date <= d : t.date < d)).reduce((a, t) => a + t.iss - t.ret, 0); };
 const day = (r, b, d) => { const T = act().filter(t => t.r == r && t.b == b && t.date == d), iss = sum(T, 'iss'), rt = sum(T, 'ret'), o = bal(r, b, d); return { o, iss, rt, c: o + iss - rt }; };
 const balTot = (r, d, inc) => { const rt = RT(r); const openTot = rt.openTot != null ? rt.openTot : (rt.open ? Object.values(rt.open).reduce((a, b) => a + (+b || 0), 0) : 0); return openTot + act().filter(t => t.r == r && (inc ? t.date <= d : t.date < d)).reduce((a, t) => a + (+t.iss || 0) - (+t.ret || 0), 0); };
@@ -895,7 +922,19 @@ const formatReqCrates = (qCrate, qBag, cap) => {
   return `${cr} ${crWord} ${loose} ${looseWord}`;
 };
 const ord = (r, p) => (S.orders[D] && S.orders[D][r] && S.orders[D][r][p]);
-const rate = (p, d) => (S.snap[d] || {})[p.id] || p.rate, line = (r, d) => S.prod.map(p => ({ p, q: ((S.orders[d] || {})[r] || {})[p.id] || 0, rt: rate(p, d) })).filter(x => x.q), billed = (r, d) => line(r, d).reduce((a, x) => a + x.q * x.rt, 0), paid = (r, d) => S.pay.filter(x => x.r == r && !x.void && (!d || x.date == d)).reduce((a, x) => a + x.amt, 0), allb = r => Object.keys(S.orders).reduce((a, d) => a + billed(r, d), 0), outst = r => (RT(r).prevOut || 0) + allb(r) - paid(r), fb = n => n < 0 ? '<span class="pill a">Advance ' + inr(-n) + '</span>' : inr(n), fin = () => S.fin[D] || 'Open', regPill = () => `<span class="pill ${fin() == 'Finalized' ? 'r' : ''}">Register: ${fin()}</span>`, pn = id => { const p = S.prod.find(x => x.id == id); return p ? p.brand + ' ' + p.name : id; }, held = r => balTot(r, TODAY, 1), inv = (r, d) => S.cfg.pre + '-' + d.replace(/-/g, '') + '-' + r;
+const rate = (p, d, r) => {
+  const pid = (p && p.id) ? p.id : p;
+  const rid = (r && r.id) ? r.id : r;
+  if (rid && S.retRates && S.retRates[rid] && S.retRates[rid][pid] != null && S.retRates[rid][pid] !== '') {
+    const cr = +S.retRates[rid][pid];
+    if (!isNaN(cr) && cr >= 0) return cr;
+  }
+  const snapRate = (S.snap && S.snap[d]) ? S.snap[d][pid] : undefined;
+  if (snapRate != null) return snapRate;
+  if (p && p.rate != null) return p.rate;
+  const prodObj = S.prod ? S.prod.find(x => x.id === pid) : null;
+  return prodObj ? prodObj.rate : 0;
+}, line = (r, d) => S.prod.map(p => ({ p, q: ((S.orders[d] || {})[r] || {})[p.id] || 0, rt: rate(p, d, r) })).filter(x => x.q), billed = (r, d) => line(r, d).reduce((a, x) => a + x.q * x.rt, 0), paid = (r, d) => S.pay.filter(x => x.r == r && !x.void && (!d || x.date == d)).reduce((a, x) => a + x.amt, 0), allb = r => Object.keys(S.orders).reduce((a, d) => a + billed(r, d), 0), outst = r => (RT(r).prevOut || 0) + allb(r) - paid(r), fb = n => n < 0 ? '<span class="pill a">Advance ' + inr(-n) + '</span>' : inr(n), fin = () => S.fin[D] || 'Open', regPill = () => `<span class="pill ${fin() == 'Finalized' ? 'r' : ''}">Register: ${fin()}</span>`, pn = id => { const p = S.prod.find(x => x.id == id); return p ? p.brand + ' ' + p.name : id; }, held = r => balTot(r, TODAY, 1), inv = (r, d) => S.cfg.pre + '-' + d.replace(/-/g, '') + '-' + r;
 
 function rows() {
   const m = {}, out = [];
@@ -1347,62 +1386,50 @@ function openCrateModal(rId) {
   if (!r) return;
   const x = dayTot(r.id, D);
   const d = $('#dlg');
-  d.style.maxWidth = '460px';
+  d.style.maxWidth = '500px';
   d.style.width = '94%';
 
   d.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid var(--bd);padding-bottom:8px">
       <div>
-        <h3 style="margin:0;font-size:17px">📦 ${esc(r.name)}</h3>
+        <h3 style="margin:0;font-size:17px">📦 Manage Crates: ${esc(r.name)}</h3>
         <small class="note">${r.id} · Route: ${r.route || 'General'}</small>
       </div>
-      <span class="pill ${r.noCrates ? 'r' : (x.iss === 0 && x.regTx && x.regTx.issManual ? 'r' : 'a')}">${r.noCrates ? '🎒 Permanent Bag Retailer' : (x.iss === 0 && x.regTx && x.regTx.issManual ? '🎒 Bag Delivery Today (0 Crates)' : 'Crate User')}</span>
+      <span class="pill ${r.noCrates ? 'r' : (x.iss === 0 && x.regTx && x.regTx.issManual ? 'r' : 'a')}">${r.noCrates ? '🎒 Permanent Bag' : (x.iss === 0 && x.regTx && x.regTx.issManual ? '🎒 Bag Delivery Today (0)' : 'Crate User')}</span>
     </div>
 
-    <!-- Quick Crate Summary for Today -->
-    <div style="background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:12px;margin-bottom:14px">
-      <div style="font-weight:600;margin-bottom:8px;display:flex;justify-content:space-between">
-        <span>Crates for ${fd(D)}:</span>
-        <span style="color:var(--mu);font-size:12px">Milk Req: ${x.q} crates</span>
+    <!-- Editable Crate Form for Selected Date -->
+    <div style="background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:14px;margin-bottom:14px">
+      <div style="font-weight:600;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center">
+        <span>Edit Crates for ${fd(D)}:</span>
+        <span style="color:var(--mu);font-size:12px">Milk Req: <b>${x.q}</b> crates</span>
       </div>
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center">
-        <div style="background:var(--bg);padding:8px 4px;border-radius:6px;border:1px solid var(--bd)">
-          <div style="font-size:11px;color:var(--mu)">Prev. Crates<br>(मागील बाकी)</div>
-          <b style="font-size:16px">${x.o}</b>
+        <div style="background:var(--bg);padding:8px 6px;border-radius:6px;border:1px solid var(--bd)">
+          <label for="modal_crate_prev" style="font-size:11px;color:var(--mu);display:block;margin-bottom:4px;cursor:pointer">Prev. Crates<br>(मागील बाकी)</label>
+          <input type="number" id="modal_crate_prev" value="${x.o}" min="0" data-orig="${x.o}" oninput="calcModalCrateBal()" onkeydown="if(event.key==='Enter'){saveCrateModal('${r.id}');}" style="width:100%;text-align:center;font-size:16px;font-weight:bold;padding:6px 2px;border:1px solid var(--bd);border-radius:4px;box-sizing:border-box">
         </div>
-        <div style="background:var(--bg);padding:8px 4px;border-radius:6px;border:1px solid var(--bd)">
-          <div style="font-size:11px;color:var(--mu)">Given Today<br>(आज दिले)</div>
-          <b style="font-size:16px;color:var(--p)">${x.iss}</b>
+        <div style="background:var(--bg);padding:8px 6px;border-radius:6px;border:1px solid var(--bd)">
+          <label for="modal_crate_iss" style="font-size:11px;color:var(--mu);display:block;margin-bottom:4px;cursor:pointer">Given Today<br>(आज दिले)</label>
+          <input type="number" id="modal_crate_iss" value="${x.iss}" min="0" oninput="calcModalCrateBal()" onkeydown="if(event.key==='Enter'){saveCrateModal('${r.id}');}" style="width:100%;text-align:center;font-size:16px;font-weight:bold;color:var(--p);padding:6px 2px;border:1px solid var(--p);border-radius:4px;box-sizing:border-box">
         </div>
-        <div style="background:var(--bg);padding:8px 4px;border-radius:6px;border:1px solid var(--bd)">
-          <div style="font-size:11px;color:var(--mu)">Returned<br>(परत आले)</div>
-          <b style="font-size:16px">${x.rt}</b>
+        <div style="background:var(--bg);padding:8px 6px;border-radius:6px;border:1px solid var(--bd)">
+          <label for="modal_crate_rt" style="font-size:11px;color:var(--mu);display:block;margin-bottom:4px;cursor:pointer">Returned<br>(परत आले)</label>
+          <input type="number" id="modal_crate_rt" value="${x.rt}" min="0" oninput="calcModalCrateBal()" onkeydown="if(event.key==='Enter'){saveCrateModal('${r.id}');}" style="width:100%;text-align:center;font-size:16px;font-weight:bold;padding:6px 2px;border:1px solid var(--bd);border-radius:4px;box-sizing:border-box">
         </div>
-        <div style="background:var(--bg);padding:8px 4px;border-radius:6px;border:1px solid var(--bd)">
+        <div style="background:var(--bg);padding:8px 6px;border-radius:6px;border:1px solid var(--bd);display:flex;flex-direction:column;justify-content:space-between">
           <div style="font-size:11px;color:var(--mu)">Total Balance<br>(एकूण बाकी)</div>
-          <b style="font-size:16px;color:${x.c < 0 ? 'var(--rd)' : 'var(--g)'}">${x.c}</b>
+          <div id="modal_crate_tot" style="font-size:18px;font-weight:bold;padding:6px 0;color:${x.c < 0 ? 'var(--rd)' : 'var(--g)'}">${x.c}</div>
         </div>
       </div>
-      <div style="text-align:center;font-size:11px;color:var(--mu);margin-top:8px">
-        Formula: <b>${x.o}</b> (Prev) + <b>${x.iss}</b> (Given) − <b>${x.rt}</b> (Returned) = <b>${x.c}</b> (Total with Shop)
+      <div id="modal_crate_formula" style="text-align:center;font-size:11px;color:var(--mu);margin-top:10px">
+        Formula: <b id="lbl_m_prev">${x.o}</b> (Prev) + <b id="lbl_m_iss" style="color:var(--p)">${x.iss}</b> (Given) − <b id="lbl_m_rt">${x.rt}</b> (Returned) = <b id="lbl_m_tot" style="color:${x.c < 0 ? 'var(--rd)' : 'var(--g)'}">${x.c}</b> (Total with Shop)
       </div>
-    </div>
 
-    <!-- 1-Click Action for Bag Delivery Today -->
-    <div style="background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:12px;margin-bottom:14px">
-      <b style="color:#92400e;display:flex;align-items:center;gap:6px">
-        <span>🎒</span> <span>Bag Delivery for Today (0 Crates Today)</span>
-      </b>
-      <p style="margin:4px 0 10px;font-size:12px;color:#78350f;line-height:1.4">
-        If this retailer is taking milk in bags today, click below to set Issued to 0. Yesterday's crate balance and tomorrow's deliveries will remain safe!
-      </p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="p" style="background:#d97706;border-color:#b45309;color:#fff;padding:6px 12px;font-size:13px" onclick="setBagDeliveryToday('${r.id}', true)">
-          ⚡ Set 0 Crates Today
-        </button>
-        <button class="s" style="padding:6px 12px;font-size:13px" onclick="setBagDeliveryToday('${r.id}', false)">
-          🔄 Restore Auto Crates (${x.q})
-        </button>
+      <!-- Quick Crate Helpers -->
+      <div style="display:flex;gap:8px;margin-top:12px;justify-content:center;flex-wrap:wrap">
+        <button type="button" class="s" style="font-size:11px;padding:4px 10px" onclick="$('#modal_crate_iss').value = 0; calcModalCrateBal();">⚡ Set Given to 0 (Bag Delivery)</button>
+        <button type="button" class="s" style="font-size:11px;padding:4px 10px" onclick="$('#modal_crate_iss').value = ${x.q}; calcModalCrateBal();">🔄 Reset Given to Auto (${x.q})</button>
       </div>
     </div>
 
@@ -1417,12 +1444,73 @@ function openCrateModal(rId) {
       </p>
     </div>
 
-    <div style="display:flex;justify-content:flex-end">
-      <button class="p" onclick="$('#dlg').close()">Close</button>
+    <!-- Modal Footer Actions -->
+    <div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--bd);padding-top:12px">
+      <button class="s" onclick="$('#dlg').close()">Cancel</button>
+      <button class="p" onclick="saveCrateModal('${r.id}')" style="font-weight:600">💾 Save Crate Changes</button>
     </div>
   `;
 
   d.showModal();
+}
+
+function calcModalCrateBal() {
+  const pInput = $('#modal_crate_prev');
+  const iInput = $('#modal_crate_iss');
+  const rInput = $('#modal_crate_rt');
+  if (!pInput || !iInput || !rInput) return;
+  const p = Math.max(0, parseInt(pInput.value, 10) || 0);
+  const i = Math.max(0, parseInt(iInput.value, 10) || 0);
+  const r = Math.max(0, parseInt(rInput.value, 10) || 0);
+  const tot = p + i - r;
+
+  const totEl = $('#modal_crate_tot');
+  if (totEl) {
+    totEl.textContent = tot;
+    totEl.style.color = tot < 0 ? 'var(--rd)' : 'var(--g)';
+  }
+  if ($('#lbl_m_prev')) $('#lbl_m_prev').textContent = p;
+  if ($('#lbl_m_iss')) $('#lbl_m_iss').textContent = i;
+  if ($('#lbl_m_rt')) $('#lbl_m_rt').textContent = r;
+  if ($('#lbl_m_tot')) {
+    $('#lbl_m_tot').textContent = tot;
+    $('#lbl_m_tot').style.color = tot < 0 ? 'var(--rd)' : 'var(--g)';
+  }
+}
+
+function saveCrateModal(rId) {
+  const r = RT(rId);
+  if (!r) return;
+  const pInput = $('#modal_crate_prev');
+  const iInput = $('#modal_crate_iss');
+  const rInput = $('#modal_crate_rt');
+  if (!pInput || !iInput || !rInput) return;
+
+  const newPrev = Math.max(0, parseInt(pInput.value, 10) || 0);
+  const newIss = Math.max(0, parseInt(iInput.value, 10) || 0);
+  const newRt = Math.max(0, parseInt(rInput.value, 10) || 0);
+  const origPrev = parseInt(pInput.dataset.orig, 10) || 0;
+
+  // 1. Update Issued crates in register for date D
+  setReg(r.id, 'iss', newIss, true);
+
+  // 2. Update Returned crates in register for date D
+  setReg(r.id, 'ret', newRt);
+
+  // 3. Update Previous / Opening crates if changed
+  const diffPrev = newPrev - origPrev;
+  if (diffPrev !== 0) {
+    const curOpenTot = r.openTot != null ? r.openTot : (r.open ? Object.values(r.open).reduce((a, b) => a + (+b || 0), 0) : 0);
+    r.openTot = Math.max(0, curOpenTot + diffPrev);
+    log('Opening crates adjusted', `${r.name}: Previous crates changed from ${origPrev} to ${newPrev} on ${D}`);
+  }
+
+  syncAutoCrates(D);
+  save();
+  refresh();
+  $('#dlg').close();
+  go();
+  toast(`Crates updated successfully for ${r.name}`);
 }
 
 function openBatchZeroModal() {
@@ -1555,24 +1643,268 @@ function openBatchZeroModal() {
   render();
 }
 
+// ---- Daily Register & Milk Brands Management ----
+function getBrandProducts(brand, autoCreate = false) {
+  const prods = activeProds().filter(p => p.brand.toLowerCase() === brand.toLowerCase());
+  let cow = prods.find(p => /cow|काऊ|गाय|taaza|ताजा|tond|टोन्ड/i.test(p.name + ' ' + (p.mr || '') + ' ' + p.id));
+  let fc = prods.find(p => /fc|full cream|फुल क्रीम|म्हैस|buff|gold|गोल्ड|spl|special|standard|स्टँडर्ड/i.test(p.name + ' ' + (p.mr || '') + ' ' + p.id));
+
+  if (!cow && prods.length > 0) {
+    if (fc && fc !== prods[0]) cow = prods[0];
+    else if (prods.length > 1 && fc === prods[0]) cow = prods[1];
+    else if (!fc) cow = prods[0];
+  }
+  if (!fc && prods.length > 0) {
+    if (cow && cow !== prods[0]) fc = prods[0];
+    else if (prods.length > 1 && cow === prods[0]) fc = prods[1];
+  }
+
+  if (autoCreate) {
+    if (!cow) {
+      const slug = brand.toLowerCase().replace(/[^a-z0-9]/g, '');
+      let cid = slug + '_c';
+      let idx = 1;
+      while (S.prod.some(p => p.id === cid)) cid = slug + '_c' + (idx++);
+      cow = { id: cid, brand: brand, name: 'Cow 500ml', mr: `${brand} काऊ दूध`, cap: 10, rate: 53, isActive: true };
+      S.prod.push(cow);
+    }
+    if (!fc) {
+      const slug = brand.toLowerCase().replace(/[^a-z0-9]/g, '');
+      let fid = slug + '_f';
+      let idx = 1;
+      while (S.prod.some(p => p.id === fid)) fid = slug + '_f' + (idx++);
+      fc = { id: fid, brand: brand, name: 'FC 500ml', mr: `${brand} फुल क्रीम दूध`, cap: 12, rate: 71, isActive: true };
+      S.prod.push(fc);
+    }
+  }
+  return { cow: cow || null, fc: fc || null };
+}
+
+function getRegBrandGroups() {
+  const brands = (S.regBrands && S.regBrands.length) ? S.regBrands : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+  return brands.map(b => {
+    const bp = getBrandProducts(b, false);
+    const cols = [];
+    if (bp.cow) cols.push({ p: bp.cow, kind: 'cow' });
+    if (bp.fc) cols.push({ p: bp.fc, kind: 'fc' });
+    return { brand: b, cols };
+  }).filter(g => g.cols.length > 0);
+}
+
+function getRegProds() {
+  return getRegBrandGroups().flatMap(g => g.cols.map(c => c.p));
+}
+
+function openMilkBrandsModal() {
+  const d = $('#dlg');
+  d.style.maxWidth = '780px';
+  d.style.width = '95vw';
+
+  const renderModal = () => {
+    const brands = (S.regBrands && S.regBrands.length) ? S.regBrands : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+    const otherBrands = allBrands().filter(b => !brands.includes(b));
+
+    d.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid var(--bd);padding-bottom:8px">
+        <div>
+          <h3 style="margin:0;font-size:18px;display:flex;align-items:center;gap:6px">
+            <span>🥛</span> <span>${S.cfg.mr ? 'दूध ब्रँड व उत्पादन दर' : 'Milk Brands & Product Rates'}</span>
+          </h3>
+          <p class="sub" style="margin:2px 0 0;font-size:12px">${S.cfg.mr ? 'दैनिक नोंदवहीसाठी ब्रँड निवडा आणि गाय व म्हैस दूधाचे नाव, दर व क्रेट क्षमता थेट संपादित करा.' : 'Manage milk brands and edit Cow & Buffalo/FC product names, rates, and crate capacities directly.'}</p>
+        </div>
+        <button type="button" onclick="$('#dlg').close()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--mu);line-height:1">✕</button>
+      </div>
+
+      <div style="max-height:60vh;overflow-y:auto;padding-right:4px">
+        ${brands.map((b, idx) => {
+          const bp = getBrandProducts(b, false);
+          const colCount = (bp.cow ? 1 : 0) + (bp.fc ? 1 : 0);
+          return `
+            <div class="box" style="margin-bottom:12px;border:1px solid var(--bd);padding:12px;background:var(--sf,#f8fafc)">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="font-size:16px">🏷️</span>
+                  <b style="font-size:15px;color:var(--p)">${esc(b)}</b>
+                  <span class="pill" style="font-size:11px">${colCount} Column${colCount === 1 ? '' : 's'}</span>
+                </div>
+                <div style="display:flex;gap:6px">
+                  ${idx > 0 ? `<button type="button" class="s" style="padding:2px 8px;font-size:12px" onclick="moveRegBrand(${idx}, -1)" title="Move Up">▲</button>` : ''}
+                  ${idx < brands.length - 1 ? `<button type="button" class="s" style="padding:2px 8px;font-size:12px" onclick="moveRegBrand(${idx}, 1)" title="Move Down">▼</button>` : ''}
+                  ${brands.length > 1 ? `<button type="button" class="s" style="padding:2px 8px;font-size:12px;color:var(--rd);border-color:var(--rd)" onclick="removeRegBrand('${esc(b)}')" title="Remove Brand from Register">🗑️ Remove</button>` : ''}
+                </div>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+                <!-- Cow Column -->
+                <div style="background:var(--bg,#fff);border:1px solid var(--bd);border-radius:6px;padding:8px">
+                  <div style="font-weight:600;font-size:13px;color:#1e3a8a;margin-bottom:6px;display:flex;align-items:center;gap:4px">
+                    <span>🐄</span> <span>Column 1: Cow (गाय दूध)</span>
+                  </div>
+                  ${bp.cow ? `
+                  <div style="display:flex;flex-direction:column;gap:6px">
+                    <label style="font-size:11px;color:var(--mu);display:block">
+                      Product Name
+                      <input id="mb_name_${bp.cow.id}" value="${esc(bp.cow.name)}" style="width:100%;margin-top:2px" placeholder="e.g. Cow 500ml">
+                    </label>
+                    <div style="display:flex;gap:8px">
+                      <label style="font-size:11px;color:var(--mu);flex:1">
+                        Rate ₹
+                        <input id="mb_rate_${bp.cow.id}" type="number" step="any" min="0" value="${bp.cow.rate}" style="width:100%;margin-top:2px">
+                      </label>
+                      <label style="font-size:11px;color:var(--mu);flex:1">
+                        Pouches / Crate
+                        <input id="mb_cap_${bp.cow.id}" type="number" min="1" value="${bp.cow.cap}" style="width:100%;margin-top:2px">
+                      </label>
+                    </div>
+                  </div>` : `<div class="note" style="padding:10px 0">No active Cow product for ${esc(b)}.</div>`}
+                </div>
+
+                <!-- Buffalo / FC Column -->
+                <div style="background:var(--bg,#fff);border:1px solid var(--bd);border-radius:6px;padding:8px">
+                  <div style="font-weight:600;font-size:13px;color:#78350f;margin-bottom:6px;display:flex;align-items:center;gap:4px">
+                    <span>🥛</span> <span>Column 2: Buffalo / FC (म्हैस / फुल क्रीम)</span>
+                  </div>
+                  ${bp.fc ? `
+                  <div style="display:flex;flex-direction:column;gap:6px">
+                    <label style="font-size:11px;color:var(--mu);display:block">
+                      Product Name
+                      <input id="mb_name_${bp.fc.id}" value="${esc(bp.fc.name)}" style="width:100%;margin-top:2px" placeholder="e.g. FC 500ml">
+                    </label>
+                    <div style="display:flex;gap:8px">
+                      <label style="font-size:11px;color:var(--mu);flex:1">
+                        Rate ₹
+                        <input id="mb_rate_${bp.fc.id}" type="number" step="any" min="0" value="${bp.fc.rate}" style="width:100%;margin-top:2px">
+                      </label>
+                      <label style="font-size:11px;color:var(--mu);flex:1">
+                        Pouches / Crate
+                        <input id="mb_cap_${bp.fc.id}" type="number" min="1" value="${bp.fc.cap}" style="width:100%;margin-top:2px">
+                      </label>
+                    </div>
+                  </div>` : `<div class="note" style="padding:10px 0">No active Buffalo / FC product for ${esc(b)}.</div>`}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+
+        <!-- Add Milk Brand Section -->
+        <div class="box" style="border:1px dashed var(--bd);padding:10px;margin-top:12px;background:var(--bg,#fff)">
+          <b style="font-size:13px;display:flex;align-items:center;gap:6px">
+            <span>➕</span> <span>${S.cfg.mr ? 'नवीन दूध ब्रँड जोडा (Add Milk Brand)' : 'Add Milk Brand to Register'}</span>
+          </b>
+          <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+            <input id="newBrandName" placeholder="Type or select brand (e.g. Katraj, Govind)" list="availBrandsList" style="flex:1;min-width:180px;font-weight:600">
+            <datalist id="availBrandsList">
+              ${otherBrands.map(ob => `<option value="${esc(ob)}"></option>`).join('')}
+            </datalist>
+            <button type="button" class="s" onclick="addRegBrand()" style="padding:6px 14px;font-weight:600">➕ Add Brand</button>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;border-top:1px solid var(--bd);padding-top:12px">
+        <span style="font-size:12px;color:var(--mu)">💡 ${S.cfg.mr ? 'बदल लगेच दैनिक नोंदवहीत व बिलांमध्ये लागू होतील.' : 'Changes will immediately update the Daily Register and active bill rates.'}</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" onclick="$('#dlg').close()">${S.cfg.mr ? 'रद्द करा' : 'Cancel'}</button>
+          <button type="button" class="p" onclick="saveMilkBrandsModal()">${S.cfg.mr ? 'बदल सेव्ह करा' : 'Save Changes'}</button>
+        </div>
+      </div>
+    `;
+  };
+
+  window.moveRegBrand = (idx, dir) => {
+    const brands = (S.regBrands && S.regBrands.length) ? [...S.regBrands] : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+    const target = idx + dir;
+    if (target < 0 || target >= brands.length) return;
+    const temp = brands[idx];
+    brands[idx] = brands[target];
+    brands[target] = temp;
+    S.regBrands = brands;
+    renderModal();
+  };
+
+  window.removeRegBrand = (brandName) => {
+    let brands = (S.regBrands && S.regBrands.length) ? [...S.regBrands] : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+    if (brands.length <= 1) return toast('At least one milk brand must remain in the register');
+    S.regBrands = brands.filter(b => b !== brandName);
+    renderModal();
+  };
+
+  window.addRegBrand = () => {
+    const inp = $('#newBrandName');
+    const val = (inp && inp.value ? inp.value.trim() : '');
+    if (!val) return toast('Please enter brand name');
+    let brands = (S.regBrands && S.regBrands.length) ? [...S.regBrands] : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+    if (brands.some(b => b.toLowerCase() === val.toLowerCase())) return toast('Brand already added');
+    getBrandProducts(val, true);
+    brands.push(val);
+    S.regBrands = brands;
+    renderModal();
+  };
+
+  window.saveMilkBrandsModal = () => {
+    const brands = (S.regBrands && S.regBrands.length) ? S.regBrands : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+    brands.forEach(b => {
+      const bp = getBrandProducts(b, false);
+      [bp.cow, bp.fc].filter(Boolean).forEach(p => {
+        const nameEl = $('#mb_name_' + p.id);
+        const rateEl = $('#mb_rate_' + p.id);
+        const capEl = $('#mb_cap_' + p.id);
+        if (nameEl && nameEl.value.trim()) p.name = nameEl.value.trim();
+        if (rateEl && rateEl.value !== '') {
+          const newRt = Math.max(0, +rateEl.value || 0);
+          if (p.rate !== newRt) {
+            log('Rate changed', `${p.brand} ${p.name}: ₹${p.rate} → ₹${newRt}`);
+            p.rate = newRt;
+          }
+        }
+        if (capEl && capEl.value !== '') {
+          const newCap = Math.max(1, Math.floor(+capEl.value || 12));
+          if (p.cap !== newCap) {
+            log('Capacity changed', `${p.brand} ${p.name}: ${p.cap} → ${newCap} pouches/crate`);
+            p.cap = newCap;
+          }
+        }
+      });
+    });
+
+    save();
+    $('#dlg').close();
+    go();
+    toast('Milk brands & products updated successfully!');
+  };
+
+  d.showModal();
+  renderModal();
+}
+
 // ---- Daily Register ----
 function pReg() {
   syncAutoCrates(D);
-  const P = S.prod;
-  let h = `<h1>Daily Register</h1><p class="sub">Retailers × products with crate columns. Quantities automatically advance the Monthly Excel ledger row-by-row.</p>
-<div class="bar"><label>Business date<input type="date" id="dt" value="${D}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}${regPill()}<button class="s" onclick="openBatchZeroModal()" title="View & manage bag delivery retailers">🎒 Bag Retailers</button><button onclick="copyReg()">Copy CSV</button><button onclick="exportRegXLSX()">⬇ Download Register (.xlsx)</button><button onclick="window.print()">Print</button></div>
-<div class="tw"><table class="reg" id="reg"><thead><tr><th class="st" rowspan="2">Retailer</th><th colspan="${P.length}">Ordered pouches</th><th colspan="4" class="g" style="letter-spacing:0.3px">Total Crates <span style="font-size:11px;font-weight:normal;opacity:0.9;margin-left:4px">( Prev + Given − Returned = Total )</span></th></tr><tr>${P.map(p => `<th>${p.brand}<br>${p.name}</th>`).join('')}<th class="g" title="Crates retailer already had from yesterday" style="text-align:right">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th title="Crates delivered today with milk (type 0 if milk taken in bags)" style="text-align:right">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th title="Empty crates returned today" style="text-align:right">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th title="Total crates currently with retailer" style="text-align:right">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th></tr></thead><tbody>`;
+  const groups = getRegBrandGroups();
+  const cols = groups.flatMap(g => g.cols.map((c, ci) => ({ ...c, isBrandStart: ci === 0 })));
+  const P = cols.map(c => c.p);
+  let h = `<h1>Daily Register</h1><p class="sub">Retailers × milk brands (Cow & Buffalo/FC columns) with crate tracking. Quantities automatically advance the Monthly Excel ledger row-by-row.</p>
+<div class="bar"><label>Business date<input type="date" id="dt" value="${D}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}${regPill()}<button class="s" onclick="openMilkBrandsModal()" title="Edit milk brands & rates" style="font-weight:600">✏️ Edit Brands</button><button class="s" onclick="openBatchZeroModal()" title="View & manage bag delivery retailers">🎒 Bag Retailers</button><button onclick="copyReg()">Copy CSV</button><button onclick="exportRegXLSX()">⬇ Download Register (.xlsx)</button><button onclick="window.print()">Print</button></div>
+<div class="tw"><table class="reg" id="reg"><thead><tr><th class="st" rowspan="2">Retailer</th>${groups.map(g => `<th colspan="${g.cols.length}" class="brand-hd">${esc(g.brand)}</th>`).join('')}<th rowspan="2" class="g" style="text-align:right;vertical-align:middle" title="Total milk amount in Rupees">Total ₹<br><span style="font-size:10px;font-weight:normal">(एकूण रु.)</span></th><th colspan="4" class="g" style="letter-spacing:0.3px">Total Crates <span style="font-size:11px;font-weight:normal;opacity:0.9;margin-left:4px">( Prev + Given − Returned = Total )</span></th></tr><tr>${cols.map(c => {
+    const p = c.p;
+    const isCow = c.kind === 'cow';
+    const border = c.isBrandStart ? 'class="brand-sep"' : '';
+    return `<th ${border} title="${esc(p.name)} (${inr(rate(p, D))})">${isCow ? 'Cow<br><span style="font-size:10px;font-weight:normal">(गाय)</span>' : 'Buffalo / FC<br><span style="font-size:10px;font-weight:normal">(म्हेस)</span>'}</th>`;
+  }).join('')}<th class="g" title="Crates retailer already had from yesterday" style="text-align:right">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th title="Crates delivered today with milk (type 0 if milk taken in bags)" style="text-align:right">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th title="Empty crates returned today" style="text-align:right">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th title="Total crates currently with retailer" style="text-align:right">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th></tr></thead><tbody>`;
   S.ret.forEach((r, i) => {
     h += `<tr><td class="st">${esc(r.name)}<small>${r.id} · ${r.route}</small></td>`;
-    P.forEach((p, j) => {
+    cols.forEach((col, j) => {
+      const p = col.p;
       const v = ord(r.id, p.id);
-      h += `<td><input type="number" min="0" step="any" class="${v == null ? 'e' : ''}" value="${v == null ? '' : v}" data-t="q" data-id="${r.id}" data-x="${p.id}" data-r="${i}" data-c="${j}"></td>`;
+      const border = col.isBrandStart ? 'class="brand-sep"' : '';
+      h += `<td ${border}><input type="number" min="0" step="any" class="${v == null ? 'e' : ''}" value="${v == null ? '' : v}" data-t="q" data-id="${r.id}" data-x="${p.id}" data-r="${i}" data-c="${j}"></td>`;
     });
     const x = dayTot(r.id, D);
     const c = P.length;
     const isBagToday = x.iss === 0 && x.regTx && x.regTx.issManual;
     const bagBadge = r.noCrates ? '<span class="pill" style="font-size:9px;padding:1px 4px;margin-left:4px;background:#e2e8f0;color:#334155">Bag</span>' : (isBagToday ? '<span class="pill" style="font-size:9px;padding:1px 4px;margin-left:4px;background:#fef3c7;color:#92400e">Bag</span>' : '');
-    h += `<td class="g" id="o_${r.id}" style="text-align:right;cursor:pointer" onclick="openCrateModal('${r.id}')" title="Crates already with ${esc(r.name)} from yesterday">${x.o}</td>
+    h += `<td class="g" id="amt_${r.id}" style="text-align:right;font-weight:700;color:var(--g)" title="Total milk amount for ${esc(r.name)}">${inr(billed(r.id, D))}</td>
+<td class="g" id="o_${r.id}" style="text-align:right;cursor:pointer" onclick="openCrateModal('${r.id}')" title="Crates already with ${esc(r.name)} from yesterday">${x.o}</td>
 <td style="text-align:right">
   <input type="number" min="0" value="${(x.iss !== undefined && x.iss !== null) ? x.iss : ''}" placeholder="${r.noCrates ? '0' : (x.q || '0')}" data-t="i" data-id="${r.id}" data-r="${i}" data-c="${c}" id="i_${r.id}" style="width:60px;text-align:right" title="Crates given today (type 0 if milk taken in bags)">
 </td>
@@ -1582,13 +1914,18 @@ function pReg() {
 <td id="c_${r.id}" class="${x.c < 0 ? 'neg' : ''}" style="text-align:right;cursor:pointer;font-weight:bold" onclick="openCrateModal('${r.id}')" title="Total crates currently with ${esc(r.name)}">${x.c}${bagBadge}</td>`;
     h += '</tr>';
   });
-  h += `</tbody><tfoot><tr><td class="st">TOTAL</td>${P.map(p => `<td id="tq_${p.id}"></td>`).join('')}<td class="g" id="to_tot"></td><td id="ti_tot"></td><td id="tr_tot"></td><td id="tc_tot"></td></tr></tfoot></table></div>`;
+  h += `</tbody><tfoot><tr><td class="st">TOTAL</td>${cols.map(c => `<td id="tq_${c.p.id}" ${c.isBrandStart ? 'class="brand-sep"' : ''}></td>`).join('')}<td class="g" id="tamt_tot" style="text-align:right;font-weight:800;color:var(--g)"></td><td class="g" id="to_tot"></td><td id="ti_tot"></td><td id="tr_tot"></td><td id="tc_tot"></td></tr></tfoot></table></div>`;
   return h;
 }
 
 function refresh() {
   const Tot = [0, 0, 0, 0];
+  let totAmt = 0;
   S.ret.forEach(r => {
+    const rowAmt = billed(r.id, D);
+    totAmt += rowAmt;
+    const amtEl = $('#amt_' + r.id);
+    if (amtEl) amtEl.textContent = inr(rowAmt);
     const x = dayTot(r.id, D);
     const oEl = $('#o_' + r.id);
     if (oEl) {
@@ -1617,7 +1954,8 @@ function refresh() {
     }
     [x.o, x.iss, x.rt, x.c].forEach((v, i) => Tot[i] += v);
   });
-  S.prod.forEach(p => {
+  const regProds = getRegProds();
+  regProds.forEach(p => {
     let tCrate = 0, tBag = 0;
     S.ret.forEach(r => {
       const q = ord(r.id, p.id) || 0;
@@ -1632,6 +1970,7 @@ function refresh() {
       el.innerHTML = `${t}<small>${formatReqCrates(tCrate, tBag, p.cap)}</small>`;
     }
   });
+  if ($('#tamt_tot')) $('#tamt_tot').textContent = inr(totAmt);
   if ($('#to_tot')) $('#to_tot').textContent = Tot[0];
   if ($('#ti_tot')) $('#ti_tot').textContent = Tot[1];
   if ($('#tr_tot')) $('#tr_tot').textContent = Tot[2];
@@ -1714,21 +2053,25 @@ function copy(txt) {
 }
 
 function copyReg() {
-  const L = [['Retailer', ...S.prod.map(p => p.brand + ' ' + p.name), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'].join(',')];
+  const cols = getRegBrandGroups().flatMap(g => g.cols);
+  const P = cols.map(c => c.p);
+  const L = [['Retailer', ...cols.map(c => c.p.brand + ' ' + (c.kind === 'cow' ? 'Cow' : 'FC') + ' (' + c.p.name + ')'), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'].join(',')];
   S.ret.forEach(r => {
     const x = dayTot(r.id, D);
-    L.push([`"${r.name}"`, ...S.prod.map(p => ord(r.id, p.id) ?? ''), x.o, x.iss, x.rt, x.c].join(','));
+    L.push([`"${r.name}"`, ...P.map(p => ord(r.id, p.id) ?? ''), x.o, x.iss, x.rt, x.c].join(','));
   });
   copy(L.join('\n'));
 }
 
 function exportRegXLSX() {
+  const cols = getRegBrandGroups().flatMap(g => g.cols);
+  const P = cols.map(c => c.p);
   const rows = [];
-  const h1 = ['Retailer', ...S.prod.map(p => p.brand + ' ' + p.name), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'];
+  const h1 = ['Retailer', ...cols.map(c => c.p.brand + ' ' + (c.kind === 'cow' ? 'Cow' : 'FC') + ' (' + c.p.name + ')'), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'];
   rows.push(h1);
   S.ret.forEach(r => {
     const row = [r.name];
-    S.prod.forEach(p => row.push(ord(r.id, p.id) ?? ''));
+    P.forEach(p => row.push(ord(r.id, p.id) ?? ''));
     const x = dayTot(r.id, D);
     row.push(x.o, x.iss, x.rt, x.c);
     rows.push(row);
@@ -1751,7 +2094,7 @@ function tBal() {
 </div>
 <div class="cards"><div class="card"><b style="font-size:26px;color:var(--g)">${totHeld}</b><span>Total Crates Held on ${fd(D)}</span></div></div>
 <div class="box"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>⚠ Alerts</b><button class="s" onclick="openBatchZeroModal()">🎒 Manage Bag Retailers</button></div><span class="note">(high balance ≥ ${S.cfg.hi}, or no return for ${S.cfg.days}+ days)</span>${alertTable(A)}</div>
-<div class="tw"><table><tr><th class="l">Retailer</th><th style="text-align:right" title="Crates with retailer before today">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th style="text-align:right" title="Crates delivered today with milk">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th style="text-align:right" title="Empty crates returned today">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th style="text-align:right" title="Total crates currently with retailer">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th><th style="text-align:center">Action</th></tr>${S.ret.map(r => { const x = dayTot(r.id, D); return `<tr><td class="l">${esc(r.name)}<small class="note"> ${r.route}</small></td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.o}</td><td style="text-align:right">${x.iss}</td><td style="text-align:right">${x.rt}</td><td class="${x.c < 0 ? 'neg' : ''}" style="cursor:pointer;text-align:right;font-weight:bold" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.c}</td><td style="text-align:center"><button class="s" onclick="openCrateModal('${r.id}')">${r.noCrates ? '🎒 Bag (0)' : 'Manage'}</button></td></tr>`; }).join('')}</table></div>`;
+<div class="tw"><table><tr><th class="l">Retailer</th><th style="text-align:right" title="Crates with retailer before today">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th style="text-align:right" title="Crates delivered today with milk">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th style="text-align:right" title="Empty crates returned today">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th style="text-align:right" title="Total crates currently with retailer">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th><th style="text-align:center">Action</th></tr>${S.ret.map(r => { const x = dayTot(r.id, D); return `<tr><td class="l">${esc(r.name)}<small class="note"> ${r.route}</small></td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.o}</td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.iss}</td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.rt}</td><td class="${x.c < 0 ? 'neg' : ''}" style="cursor:pointer;text-align:right;font-weight:bold" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.c}</td><td style="text-align:center"><button class="s" onclick="openCrateModal('${r.id}')" title="Click to edit crates for ${esc(r.name)}" style="font-weight:600">✏️ Manage</button></td></tr>`; }).join('')}</table></div>`;
 }
 
 function tLed() {
@@ -1801,7 +2144,7 @@ function voidTx(id) {
 }
 
 function tCap() {
-  return `<div class="box"><b>Pouches per crate</b><div class="tw" style="margin-top:8px"><table><tr><th class="l">Brand</th><th class="l">Product / variant</th><th>Rate ₹</th><th>Pouches per crate</th></tr>${S.prod.map(p => `<tr><td class="l">${p.brand}</td><td class="l">${p.name}</td><td>${p.rate}</td><td><input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)"></td></tr>`).join('')}</table></div></div>
+  return `<div class="box"><b>Pouches per crate</b><div class="tw" style="margin-top:8px"><table><tr><th class="l">Brand</th><th class="l">Product / variant</th><th>Rate ₹</th><th>Pouches per crate</th></tr>${activeProds().map(p => `<tr><td class="l">${p.brand}</td><td class="l">${p.name}</td><td>${p.rate}</td><td><input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)"></td></tr>`).join('')}</table></div></div>
 <div class="box"><b>Alert &amp; bill policy</b><div class="bar" style="margin-top:8px"><label>High balance at (crates)<input type="number" value="${S.cfg.hi}" onchange="S.cfg.hi=+this.value||1;save()"></label><label>No return after (days)<input type="number" value="${S.cfg.days}" onchange="S.cfg.days=+this.value||1;save()"></label><label>Crate deposit/charge per issued crate (₹)<input type="number" min="0" value="${S.cfg.dep}" onchange="S.cfg.dep=Math.max(0,+this.value||0);save()"></label></div></div>`;
 }
 
@@ -1865,6 +2208,13 @@ function fix() {
   S.snap = S.snap || {};
   S.pay = S.pay || [];
   S.orders = S.orders || {};
+  S.retRates = S.retRates || {};
+  (S.prod || []).forEach(p => {
+    if (p.isActive === undefined) p.isActive = p.is_active !== false;
+  });
+  if (!Array.isArray(S.regBrands) || !S.regBrands.length) {
+    S.regBrands = ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+  }
 }
 
 const T = (h, r, l = 1) => `<div class="tw"><table><tr>${h.map((x, i) => `<th class="${i < l ? 'l' : ''}">${x}</th>`).join('')}</tr>${r.map(x => `<tr>${x.map((v, i) => `<td class="${i < l ? 'l' : ''}">${v}</td>`).join('')}</tr>`).join('') || `<tr><td class="l" colspan="${h.length}">Nothing yet</td></tr>`}</table></div>`, csv = (h, r) => { CSV = [h, ...r].map(x => x.map(v => '"' + String(v).replace(/<[^>]*>/g, '') + '"').join(',')).join('\n'); }, dt = () => `<label style="cursor:pointer">Date<input type="date" value="${D}" style="cursor:pointer" onclick="try{this.showPicker()}catch(e){}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)" style="margin-left:6px">Reset to Today</button>` : ''}`;
@@ -1872,7 +2222,8 @@ const T = (h, r, l = 1) => `<div class="tw"><table><tr>${h.map((x, i) => `<th cl
 function pReq() {
   const bagNames = new Set();
   let totBagPouches = 0;
-  const R = S.prod.map(p => {
+  const reqProds = S.prod.filter(p => p.isActive !== false || S.ret.some(r => (ord(r.id, p.id) || 0) > 0));
+  const R = reqProds.map(p => {
     let tCrate = 0, tBag = 0, retCount = 0;
     S.ret.forEach(r => {
       const q = ord(r.id, p.id) || 0;
@@ -1920,7 +2271,7 @@ function reopen() {
 
 function pRet() {
   const q = RQ.toLowerCase();
-  return `<h1>Retailers</h1><div class="bar"><label>Search<input value="${esc(RQ)}" onchange="RQ=this.value;go()" placeholder="name, route, ID"></label></div><div class="box"><b>Add retailer</b><div class="bar" style="margin-top:6px"><label>Shop name<input id="an"></label><label>Route<input id="ar" style="width:100px"></label><label>Mobile<input id="am" style="width:110px"></label><label>Opening balance ₹<input id="ab" type="number" value="0" style="width:100px"></label><button class="p" onclick="addRet()">Add</button></div></div>` + T(['ID', 'Shop', 'Route', 'Mobile', 'Outstanding', 'Crates held', 'Action'], S.ret.filter(r => (r.name + r.id + r.route + (r.mob || '')).toLowerCase().includes(q)).map(r => [r.id, esc(r.name), r.route, r.mob || '–', fb(outst(r.id)), held(r.id), `<button class="s" onclick="editRet('${r.id}')">Edit</button>`]), 4);
+  return `<h1>Retailers</h1><div class="bar"><label>Search<input value="${esc(RQ)}" onchange="RQ=this.value;go()" placeholder="name, route, ID"></label></div><div class="box"><b>Add retailer</b><div class="bar" style="margin-top:6px"><label>Shop name<input id="an"></label><label>Route<input id="ar" style="width:100px"></label><label>Mobile<input id="am" style="width:110px"></label><label>Opening balance ₹<input id="ab" type="number" value="0" style="width:100px"></label><button class="p" onclick="addRet()">Add</button></div></div>` + T(['ID', 'Shop', 'Route', 'Mobile', 'Outstanding', 'Crates held', 'Action'], S.ret.filter(r => (r.name + r.id + r.route + (r.mob || '')).toLowerCase().includes(q)).map(r => [r.id, esc(r.name), r.route, r.mob || '–', fb(outst(r.id)), held(r.id), `<button class="s" onclick="editRet('${r.id}')">Edit</button> <button class="s" onclick="openRetailerRatesModal('${r.id}')" title="Custom milk rates for this retailer" style="margin-left:4px">💰 Rates</button>`]), 4);
 }
 
 function editRet(id) {
@@ -1935,6 +2286,7 @@ function editRet(id) {
     <div class="bar" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center">
       <button class="s" style="color:var(--rd);border-color:var(--rd)" onclick="$('#dlg').close();delRet('${r.id}')">🗑️ Delete Retailer</button>
       <div style="display:inline-flex;gap:8px">
+        <button type="button" class="s" onclick="$('#dlg').close();openRetailerRatesModal('${r.id}')">💰 Edit Milk Pricing</button>
         <button class="p" onclick="saveEditRet('${r.id}')">Save Changes</button>
         <button onclick="$('#dlg').close()">Cancel</button>
       </div>
@@ -2025,17 +2377,19 @@ function pProf() {
 }
 
 function allBrands() {
-  return Array.from(new Set([...BR, ...S.prod.map(p => p.brand).filter(Boolean)])).sort();
+  return Array.from(new Set([...BR, ...(S.regBrands || []), ...activeProds().map(p => p.brand).filter(Boolean)])).sort();
 }
 
 function pProd() {
   const brandsList = allBrands();
-  return `<h1>Products & Pricing</h1><p class="sub">Rate changes apply to new bills. Finalizing a day freezes that day's rates. You can select existing brands or type any new brand.</p>` +
-    T(['Brand', 'Product', 'Rate ₹', 'Pouches / crate'], S.prod.map(p => [
+  const prods = activeProds();
+  return `<h1>Products & Pricing</h1><p class="sub">Standard rate changes apply to new bills. Finalizing a day freezes that day's rates. You can also set custom milk rates for specific retailers below.</p>` +
+    T(['Brand', 'Product', 'Rate ₹', 'Pouches / crate', 'Action'], prods.map(p => [
       `<input list="brandDatalist" value="${esc(p.brand)}" style="width:130px;font-weight:600" onchange="setBrand('${p.id}',this.value)" placeholder="Brand">`,
-      p.name,
-      `<input type="number" min="0" step="any" value="${p.rate}" style="width:80px" onchange="setRate('${p.id}',this.value)">`,
-      `<input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)">`
+      `<input value="${esc(p.name)}" style="width:165px;font-weight:500" onchange="setProdName('${p.id}',this.value)" placeholder="Product name">`,
+      `<input type="number" min="0" step="any" value="${p.rate}" style="width:85px" onchange="setRate('${p.id}',this.value)">`,
+      `<input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)">`,
+      `<div style="display:flex;gap:6px;justify-content:center;white-space:nowrap"><button type="button" class="s" onclick="openEditProdModal('${p.id}')" title="Edit product details">✏️ Edit</button><button type="button" class="s danger" onclick="confirmDeleteProd('${p.id}')" title="Delete product">🗑️ Delete</button></div>`
     ]), 2) +
     `<datalist id="brandDatalist">
       ${brandsList.map(b => `<option value="${esc(b)}"></option>`).join('')}
@@ -2060,15 +2414,194 @@ function pProd() {
       <div style="font-size:12px;color:var(--mu);margin-top:4px">
         💡 <b>टीप:</b> जर नवीन ब्रँड असेल (उदा. Mother Dairy, Katraj, Mahanand), तर फक्त Brand बॉक्समध्ये थेट नाव टाईप करा. तो आपोआप सेव्ह होईल!
       </div>
+    </div>` +
+    `<div class="box" style="margin-top:20px;border:1px solid var(--bd)">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+        <div>
+          <b style="font-size:15px;display:flex;align-items:center;gap:6px">
+            <span>🏪</span> <span>${S.cfg.mr ? 'ग्राहकांनुसार विशेष दूध दर (Retailer Pricing)' : 'Retailer-Specific Milk Pricing'}</span>
+          </b>
+          <p class="sub" style="margin:2px 0 0;font-size:12px">
+            ${S.cfg.mr ? 'विशिष्ट ग्राहकांसाठी वेगळे दर निश्चित करा. इतर सर्व ग्राहकांना वरील सर्वसाधारण (Normal) दर लागू राहतील.' : 'Change milk prices for specific retailers only. All other retailers will have the normal standard price set for them.'}
+          </p>
+        </div>
+        <input id="retRateSearch" placeholder="Search retailer or route..." style="max-width:240px;padding:6px 10px;font-size:12px" oninput="filterRetPricingTable(this.value)">
+      </div>
+      <div class="tw" style="max-height:420px;overflow-y:auto">
+        <table id="retPricingTable">
+          <thead>
+            <tr>
+              <th class="l">Retailer (ग्राहक)</th>
+              <th class="l">Route</th>
+              <th class="l">Pricing Status</th>
+              <th style="text-align:center;width:150px">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${S.ret.map(r => {
+              const customObj = (S.retRates && S.retRates[r.id]) ? S.retRates[r.id] : {};
+              const customKeys = Object.keys(customObj).filter(k => customObj[k] != null && customObj[k] !== '');
+              const count = customKeys.length;
+              const statusBadge = count > 0
+                ? `<span class="pill a" style="font-size:11px;font-weight:600">⚡ Custom (${count} product${count > 1 ? 's' : ''})</span>`
+                : `<span class="pill" style="font-size:11px;background:#f1f5f9;color:#64748b">Normal Price (Standard)</span>`;
+              return `
+                <tr data-ret="${esc((r.id + ' ' + r.name + ' ' + (r.route || '')).toLowerCase())}">
+                  <td class="l"><b>${esc(r.name)}</b> <small style="color:var(--mu)">(${r.id})</small></td>
+                  <td class="l">${esc(r.route || '–')}</td>
+                  <td class="l">${statusBadge}</td>
+                  <td style="text-align:center">
+                    <button class="p" onclick="openRetailerRatesModal('${r.id}')" style="padding:4px 12px;font-size:12px;font-weight:600">✏️ Edit Pricing</button>
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
     </div>`;
+}
+
+function filterRetPricingTable(query) {
+  const q = (query || '').toLowerCase().trim();
+  const rows = document.querySelectorAll('#retPricingTable tbody tr');
+  rows.forEach(tr => {
+    const text = tr.getAttribute('data-ret') || '';
+    tr.style.display = text.includes(q) ? '' : 'none';
+  });
+}
+
+function openRetailerRatesModal(rId) {
+  const r = RT(rId);
+  if (!r) return;
+  const d = $('#dlg');
+  d.style.maxWidth = '750px';
+  d.style.width = '95vw';
+
+  const customObj = (S.retRates && S.retRates[r.id]) ? { ...S.retRates[r.id] } : {};
+
+  d.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid var(--bd);padding-bottom:8px">
+      <div>
+        <h3 style="margin:0;font-size:18px;display:flex;align-items:center;gap:6px">
+          <span>🏪</span> <span>${esc(r.name)} - ${S.cfg.mr ? 'दूध दर संपादन' : 'Custom Milk Pricing'}</span>
+        </h3>
+        <p class="sub" style="margin:2px 0 0;font-size:12px">
+          ${S.cfg.mr ? 'या ग्राहकासाठी विशेष दर निश्चित करा. रिकामे ठेवल्यास सर्वसाधारण (Normal) दर लागू होईल.' : 'Set specific milk prices for this retailer only. Blank fields will use the normal standard price.'}
+        </p>
+      </div>
+      <button type="button" onclick="$('#dlg').close()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--mu);line-height:1">✕</button>
+    </div>
+
+    <div style="max-height:55vh;overflow-y:auto;padding-right:4px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <span style="font-size:12px;color:var(--mu)">
+          💡 ${S.cfg.mr ? 'दर बदलल्यास या ग्राहकाची बिले या नवीन दरानुसार तयार होतील.' : 'Changing rates here affects only this retailer\'s bills and statements.'}
+        </span>
+        <button type="button" class="s" onclick="resetAllRetRates('${r.id}')" style="font-size:11px;padding:3px 8px;color:var(--rd);border-color:var(--rd)">
+          🔄 Reset All to Normal Rates
+        </button>
+      </div>
+
+      <table class="tw" style="width:100%;font-size:13px">
+        <thead>
+          <tr style="background:var(--sf);border-bottom:1px solid var(--bd)">
+            <th class="l" style="padding:6px 8px">Brand</th>
+            <th class="l" style="padding:6px 8px">Product</th>
+            <th style="padding:6px 8px;text-align:right">Normal Rate ₹</th>
+            <th style="padding:6px 8px;text-align:right;width:160px">Custom Rate ₹ for ${esc(r.name.split(' ')[0])}</th>
+            <th style="padding:6px 8px;text-align:center;width:60px">Reset</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${activeProds().map(p => {
+            const hasCustom = customObj[p.id] != null && customObj[p.id] !== '';
+            const val = hasCustom ? customObj[p.id] : '';
+            return `
+              <tr style="border-bottom:1px solid var(--bd)">
+                <td class="l" style="padding:6px 8px"><b>${esc(p.brand)}</b></td>
+                <td class="l" style="padding:6px 8px">${esc(p.name)}</td>
+                <td style="padding:6px 8px;text-align:right;color:var(--mu)">₹${p.rate}</td>
+                <td style="padding:6px 8px;text-align:right">
+                  <input type="number" step="any" min="0" id="ret_rate_${p.id}" value="${val}" placeholder="₹${p.rate} (Normal)" style="width:120px;text-align:right;font-weight:600;color:${hasCustom ? 'var(--p)' : 'inherit'}">
+                </td>
+                <td style="padding:6px 8px;text-align:center">
+                  <button type="button" class="s" onclick="$('#ret_rate_${p.id}').value='';$('#ret_rate_${p.id}').style.color='inherit'" title="Reset this product to normal rate" style="padding:1px 6px;font-size:11px">✕</button>
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;border-top:1px solid var(--bd);padding-top:12px">
+      <span style="font-size:12px;color:var(--mu)">
+        Retailer ID: <b>${r.id}</b> · Route: <b>${r.route || 'General'}</b>
+      </span>
+      <div style="display:flex;gap:8px">
+        <button type="button" onclick="$('#dlg').close()">${S.cfg.mr ? 'रद्द करा' : 'Cancel'}</button>
+        <button type="button" class="p" onclick="saveRetailerRatesModal('${r.id}')">${S.cfg.mr ? 'दर सेव्ह करा' : 'Save Rates'}</button>
+      </div>
+    </div>
+  `;
+
+  window.resetAllRetRates = (rid) => {
+    if (!confirm('Reset all custom rates for this retailer back to standard normal rates?')) return;
+    activeProds().forEach(p => {
+      const el = $('#ret_rate_' + p.id);
+      if (el) {
+        el.value = '';
+        el.style.color = 'inherit';
+      }
+    });
+  };
+
+  window.saveRetailerRatesModal = (rid) => {
+    S.retRates = S.retRates || {};
+    const prevCustom = S.retRates[rid] || {};
+    const newRates = {};
+    let count = 0;
+    S.prod.filter(p => p.isActive === false).forEach(p => {
+      if (prevCustom[p.id] != null && prevCustom[p.id] !== '') {
+        newRates[p.id] = prevCustom[p.id];
+      }
+    });
+    activeProds().forEach(p => {
+      const el = $('#ret_rate_' + p.id);
+      if (el && el.value.trim() !== '') {
+        const val = Math.max(0, +el.value || 0);
+        newRates[p.id] = val;
+        count++;
+      }
+    });
+    if (Object.keys(newRates).length > 0) {
+      S.retRates[rid] = newRates;
+      log('Retailer pricing updated', `${RT(rid).name}: ${count} custom rate(s) set`);
+    } else {
+      delete S.retRates[rid];
+      log('Retailer pricing reset', `${RT(rid).name}: reverted to normal rates`);
+    }
+    save();
+    $('#dlg').close();
+    go();
+    toast(`Pricing updated for ${RT(rid).name}!`);
+  };
+
+  d.showModal();
 }
 
 function setBrand(id, v) {
   const p = S.prod.find(x => x.id == id);
   if (!p) return;
   const newB = (v || '').trim();
-  if (!newB) return toast('Brand cannot be empty');
+  if (!newB) {
+    toast('Brand cannot be empty');
+    go();
+    return;
+  }
   const oldB = p.brand;
+  if (oldB === newB) return;
   p.brand = newB;
   log('Brand changed', `${oldB} → ${newB} (${p.name})`);
   save();
@@ -2076,12 +2609,142 @@ function setBrand(id, v) {
   go();
 }
 
+function setProdName(id, v) {
+  const p = S.prod.find(x => x.id == id);
+  if (!p) return;
+  const newN = (v || '').trim();
+  if (!newN) {
+    toast('Product name cannot be empty');
+    go();
+    return;
+  }
+  const oldN = p.name;
+  if (oldN === newN) return;
+  if (!p.mr || p.mr === oldN) p.mr = newN;
+  p.name = newN;
+  log('Product renamed', `${p.brand}: ${oldN} → ${newN}`);
+  save();
+  toast(`Product updated to "${newN}"`);
+}
+
 function setRate(id, v) {
   const p = S.prod.find(x => x.id == id), n = Math.max(0, +v || 0);
+  if (!p) return;
   log('Rate changed', `${p.brand} ${p.name}: ₹${p.rate} → ₹${n}`);
   p.rate = n;
   save();
   toast('Rate updated');
+}
+
+function openEditProdModal(id) {
+  const p = S.prod.find(x => x.id == id);
+  if (!p) return;
+  const d = $('#dlg');
+  d.style.maxWidth = '460px';
+  d.style.width = '92vw';
+  d.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid var(--bd);padding-bottom:8px">
+      <h3 style="margin:0;font-size:17px">✏️ Edit Product</h3>
+      <button type="button" onclick="$('#dlg').close()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--mu);line-height:1">✕</button>
+    </div>
+    <label style="display:block;font-size:12px;font-weight:600">
+      Brand
+      <input id="ed_pb" list="brandDatalist" value="${esc(p.brand)}" style="margin-top:4px" placeholder="Brand">
+    </label>
+    <label style="display:block;font-size:12px;font-weight:600">
+      Product Name
+      <input id="ed_pnm" value="${esc(p.name)}" style="margin-top:4px" placeholder="e.g. FC 500ml">
+    </label>
+    <label style="display:block;font-size:12px;font-weight:600">
+      Bill / Marathi Display Name
+      <input id="ed_pmr" value="${esc(p.mr || '')}" style="margin-top:4px" placeholder="Optional bill name">
+    </label>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label style="display:block;font-size:12px;font-weight:600">
+        Rate ₹
+        <input id="ed_prt" type="number" min="0" step="any" value="${p.rate}" style="margin-top:4px">
+      </label>
+      <label style="display:block;font-size:12px;font-weight:600">
+        Pouches / crate
+        <input id="ed_pcp" type="number" min="1" value="${p.cap}" style="margin-top:4px">
+      </label>
+    </div>
+    <div class="bar" style="justify-content:flex-end;margin-top:14px;margin-bottom:0">
+      <button type="button" onclick="$('#dlg').close()">Cancel</button>
+      <button type="button" class="p" onclick="saveEditProdModal('${p.id}')">Save Changes</button>
+    </div>
+  `;
+  d.showModal();
+}
+
+function saveEditProdModal(id) {
+  const p = S.prod.find(x => x.id == id);
+  if (!p) return;
+  const b = ($('#ed_pb').value || '').trim();
+  const n = ($('#ed_pnm').value || '').trim();
+  const mr = ($('#ed_pmr').value || '').trim();
+  const rtVal = $('#ed_prt').value;
+  const rt = +rtVal;
+  const cap = Math.max(1, Math.floor(+$('#ed_pcp').value || 1));
+  if (!b) return toast('Brand cannot be empty');
+  if (!n) return toast('Product name cannot be empty');
+  if (rtVal === '' || isNaN(rt) || rt < 0) return toast('Please enter valid rate');
+
+  const oldDesc = `${p.brand} ${p.name} (₹${p.rate}, ${p.cap}/cr)`;
+  p.brand = b;
+  p.name = n;
+  p.mr = mr || n;
+  p.rate = rt;
+  p.cap = cap;
+  log('Product edited', `${oldDesc} → ${b} ${n} (₹${rt}, ${cap}/cr)`);
+  save();
+  $('#dlg').close();
+  go();
+  toast(`✅ Product "${b} ${n}" updated`);
+}
+
+function confirmDeleteProd(id) {
+  const p = S.prod.find(x => x.id == id);
+  if (!p) return;
+  const d = $('#dlg');
+  d.style.maxWidth = '460px';
+  d.style.width = '92vw';
+  d.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid var(--bd);padding-bottom:8px">
+      <h3 style="margin:0;font-size:17px;color:var(--rd)">🗑️ Delete Product?</h3>
+      <button type="button" onclick="$('#dlg').close()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--mu);line-height:1">✕</button>
+    </div>
+    <p style="margin:8px 0 10px;font-size:14px;line-height:1.5">
+      Are you sure you want to delete <b>${esc(p.brand)} – ${esc(p.name)}</b> (₹${p.rate}, ${p.cap}/crate)?
+    </p>
+    <div style="background:var(--gl);border:1px solid var(--bd);border-radius:6px;padding:10px 12px;font-size:12px;line-height:1.5;margin-bottom:14px">
+      🛡️ <b>Safe Archive:</b> Previous bills, daily records, monthly sheets, and retailer balances will <b>NOT</b> be changed. This product will only be hidden from active lists going forward.
+    </div>
+    <div class="bar" style="justify-content:flex-end;margin-bottom:0">
+      <button type="button" onclick="$('#dlg').close()">Cancel</button>
+      <button type="button" class="danger" onclick="executeDeleteProd('${p.id}')">🗑️ Delete Product</button>
+    </div>
+  `;
+  d.showModal();
+}
+
+function executeDeleteProd(id) {
+  const p = S.prod.find(x => x.id == id);
+  if (!p) return;
+  p.isActive = false;
+
+  // If this brand has no remaining active products, remove it from Daily Register brands (keeping at least 1 if possible)
+  const remainingForBrand = activeProds().some(x => x.brand.toLowerCase() === (p.brand || '').toLowerCase());
+  if (!remainingForBrand && Array.isArray(S.regBrands) && S.regBrands.length > 1) {
+    const filtered = S.regBrands.filter(b => b.toLowerCase() !== (p.brand || '').toLowerCase());
+    if (filtered.length > 0) S.regBrands = filtered;
+  }
+
+  log('Product deleted', `${p.brand} - ${p.name} (archived, previous records preserved)`);
+  save();
+  $('#dlg').close();
+  go();
+  toast(`🗑️ Product "${p.brand} ${p.name}" deleted (previous records preserved)`);
 }
 
 function addProd() {
@@ -2097,8 +2760,10 @@ function addProd() {
     id: 'p' + S.seq++,
     brand: b,
     name: n,
+    mr: n,
     cap: cap,
-    rate: rt
+    rate: rt,
+    isActive: true
   });
 
   log('Product added', `${b} - ${n} (₹${rt}, ${cap}/crate)`);
@@ -2147,7 +2812,7 @@ function showRc(id) {
 function pRep() {
   const O = [['req', 'Daily product-wise requirement'], ['ro', 'Retailer-wise orders'], ['sal', 'Sales & invoices'], ['col', 'Collections'], ['out', 'Retailer outstanding'], ['led', 'Account ledgers'], ['cr', 'Retailer crate balances'], ['rec', 'Reconciliation']];
   let h, r, l = 1;
-  const R = S.ret, P = S.prod, tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0);
+  const R = S.ret, P = S.prod.filter(p => p.isActive !== false || R.some(r => (ord(r.id, p.id) || 0) > 0)), tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0);
   const tpCrate = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? 0 : (ord(x.id, p.id) || 0)), 0);
   const tpBag = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? (ord(x.id, p.id) || 0) : 0), 0);
   if (RPT == 'req') {
@@ -2622,7 +3287,7 @@ function buildCustomerSheetData(rid, monthStr, maxDay = 0) {
   }
 
   const r = RT(rid);
-  const P = S.prod;
+  const P = S.prod.filter(p => p.isActive !== false || ds.some(d => (((S.orders[d] || {})[rid] || {})[p.id] || 0) > 0));
   const nb = P.length + 1;
   const header = ['Date', ...P.map(p => p.brand + ' - ' + p.name), 'Todays Payment', 'Pre. Balance', 'Total Amount', 'Cash Jama', 'Online Jama', 'Total Jama', 'Balance Pending', 'Remarks'];
 
@@ -2635,7 +3300,7 @@ function buildCustomerSheetData(rid, monthStr, maxDay = 0) {
     const quantities = P.map(p => {
       const q = o[p.id];
       if (q != null && q > 0) {
-        todaysPay += (q * rate(p, d));
+        todaysPay += (q * rate(p, d, r.id));
         return q;
       }
       return '';
@@ -2791,7 +3456,10 @@ function importExcelFile(input) {
 const MN = ['जानेवारी', 'फेब्रुवारी', 'मार्च', 'एप्रिल', 'मे', 'जून', 'जुलै', 'ऑगस्ट', 'सप्टेंबर', 'ऑक्टोबर', 'नोव्हेंबर', 'डिसेंबर'], WD = ['रविवार', 'सोमवार', 'मंगळवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार'], md = s => String(s).replace(/\d/g, x => '०१२३४५६७८९'[x]), nf = n => String(+(+n).toFixed(2));
 
 function drawBill(c, rid, d) {
-  const r = RT(rid), o = (S.orders[d] || {})[rid] || {}, L = S.prod.filter(p => o[p.id] != null), N = Math.max(L.length, 12), rh = 26, W = 640, x0 = 30, cw = [210, 95, 90, 95, 90], H = 30 + 34 + 26 + 28 + rh * (N + 2) + 12 + rh * 6 + 30, g = c.getContext('2d'), F = '"Noto Sans Devanagari",Mangal,"Nirmala UI","Segoe UI",sans-serif';
+  if (!c) return;
+  const r = RT(rid);
+  if (!r) return;
+  const o = (S.orders[d] || {})[rid] || {}, L = S.prod.filter(p => o[p.id] != null), N = Math.max(L.length, 12), rh = 26, W = 640, x0 = 30, cw = [210, 95, 90, 95, 90], H = 30 + 34 + 26 + 28 + rh * (N + 2) + 12 + rh * 6 + 30, g = c.getContext('2d'), F = '"Noto Sans Devanagari",Mangal,"Nirmala UI","Segoe UI",sans-serif';
   c.width = W * 2; c.height = H * 2; g.scale(2, 2);
   const t = (s, x, y, b, a, sz) => { g.font = (b ? 'bold ' : '') + (sz || 15) + 'px ' + F; g.fillStyle = '#000'; g.textAlign = a || 'left'; g.textBaseline = 'middle'; g.fillText(s, x, y); };
   const bx = (x, y, w, h, f) => { if (f) { g.fillStyle = f; g.fillRect(x, y, w, h); } g.strokeStyle = '#000'; g.lineWidth = 1; g.strokeRect(x + .5, y + .5, w, h); };
@@ -2807,7 +3475,7 @@ function drawBill(c, rid, d) {
   ['दुधाचे नाव', 'दुधाचे प्रमाण', 'रिटर्न दूध', 'एकूण दूध', 'रक्कम'].forEach((s, i) => { bx(x0 + cx[i], y, cw[i], rh); t(s, x0 + cx[i] + cw[i] / 2, y + rh / 2, 1, 'center', 14); }); y += rh;
   let tot = 0;
   for (let i = 0; i < N; i++) {
-    const p = L[i], q = p ? o[p.id] : 0, a = p ? q * rate(p, d) : 0;
+    const p = L[i], q = p ? o[p.id] : 0, a = p ? q * rate(p, d, rid) : 0;
     tot += a;
     [p ? (p.mr || p.brand + ' ' + p.name) : '', p ? nf(q) : '', '', p ? nf(q) : '', p ? nf(+a.toFixed(1)) : ''].forEach((s, k) => {
       bx(x0 + cx[k], y, cw[k], rh);
@@ -2859,7 +3527,7 @@ function getBillMessage(rid, d) {
   let tot = 0;
   L.forEach(p => {
     const q = o[p.id] || 0;
-    const rt = rate(p, d);
+    const rt = rate(p, d, rid);
     const a = q * rt;
     tot += a;
     const pName = p.mr || (p.brand + ' ' + p.name);
@@ -2919,6 +3587,7 @@ async function sendWhatsAppBill(rid, d) {
       return;
     }
   }
+  if (mob.length === 11 && mob.startsWith('0')) mob = mob.slice(1);
   const cleanMob = mob.length === 10 ? '91' + mob : mob;
 
   // 1. Render the bill to canvas
@@ -2928,10 +3597,12 @@ async function sendWhatsAppBill(rid, d) {
   const fileName = `Bill_${cleanName}_${d}.png`;
 
   // 2. Convert to Blob & copy to clipboard WHILE FOCUSED
+  let copied = false;
   try {
     const blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
     if (blob && navigator.clipboard && window.ClipboardItem) {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      copied = true;
     }
     // Also auto-download as immediate file backup
     if (blob) {
@@ -2945,17 +3616,46 @@ async function sendWhatsAppBill(rid, d) {
   }
 
   // 3. Open WhatsApp directly to this particular customer's phone number
-  const waUrl = `https://api.whatsapp.com/send?phone=${cleanMob}`;
+  const waUrl = copied
+    ? `https://api.whatsapp.com/send?phone=${cleanMob}`
+    : `https://api.whatsapp.com/send?phone=${cleanMob}&text=${encodeURIComponent(getBillMessage(rid, d))}`;
   window.open(waUrl, '_blank');
 
   // 4. Show clear notification
-  toast(`📸 बिलाचा फोटो कॉपी झाला आहे! व्हॉट्सअ‍ॅपमध्ये फक्त Ctrl + V (Paste) दाबा आणि पाठवा!`);
+  toast(copied
+    ? `📸 बिलाचा फोटो कॉपी झाला आहे! व्हॉट्सअ‍ॅपमध्ये फक्त Ctrl + V (Paste) दाबा आणि पाठवा!`
+    : `💬 WhatsApp opened for ${r.name} · PNG downloaded as backup`);
+}
+
+let billQ = '';
+function filterBills(q) {
+  billQ = (q || '').trim();
+  const needle = billQ.toLowerCase();
+  const grid = document.getElementById('billsGrid');
+  if (!grid) return;
+  let visible = 0;
+  grid.querySelectorAll('.bill-card').forEach(card => {
+    const match = !needle || (card.dataset.billName || '').includes(needle);
+    card.style.display = match ? 'flex' : 'none';
+    if (match) visible++;
+  });
+  const emptyEl = document.getElementById('billsEmpty');
+  if (emptyEl) emptyEl.style.display = visible ? 'none' : 'block';
 }
 
 function pBill() {
   BD = D;
-  setTimeout(() => drawBill($('#bc'), BL, BD), 0);
-  return `<h1>Daily Bills</h1><p class="sub">Traditional Pune dairy bill format. Download as image and send directly on WhatsApp.</p><div class="bar"><label>Date<input type="date" value="${BD}" onchange="setMasterDate(this.value)"></label>${BD !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}<label>Retailer<select onchange="BL=this.value;go()">${S.ret.map(x => `<option value="${x.id}" ${x.id == BL ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label><button class="p" onclick="dlBill(BL,BD)">⬇ Download bill (PNG)</button><button class="p" style="background:#25D366;border-color:#20ba5a;color:#fff;font-weight:600" onclick="sendWhatsAppBill(BL,BD)" title="Send bill screenshot directly on WhatsApp">📸 Send Screenshot on WhatsApp</button><button onclick="window.print()">Print</button></div><canvas id="bc" style="display:block;width:100%;max-width:580px;border:1px solid var(--bd)"></canvas>`;
+  setTimeout(() => {
+    if (page !== 'bill') return;
+    S.ret.forEach(r => drawBill(document.getElementById('bc_' + r.id), r.id, BD));
+    if (billQ) filterBills(billQ);
+  }, 0);
+  const cards = S.ret.map(r => `
+    <div class="bill-card" data-bill-name="${esc((r.name + ' ' + (r.route || '') + ' ' + r.id).toLowerCase())}">
+      <canvas id="bc_${esc(r.id)}" style="display:block;width:100%;max-width:580px;height:auto;border:1px solid var(--bd);border-radius:4px"></canvas>
+      <button class="p" style="width:100%;background:#25D366;border-color:#20ba5a;color:#fff;font-weight:700;padding:10px 14px" data-rid="${esc(r.id)}" onclick="sendWhatsAppBill(this.dataset.rid,'${BD}')">💬 Send Bill on WhatsApp</button>
+    </div>`).join('');
+  return `<h1>Daily Bills</h1><div class="bar"><label>Date<input type="date" value="${BD}" onchange="setMasterDate(this.value)"></label>${BD !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}<label>Search<input type="search" id="billSearch" value="${esc(billQ)}" placeholder="Search retailer..." oninput="filterBills(this.value)" style="min-width:200px"></label></div><div class="bills-grid" id="billsGrid">${cards}</div><div id="billsEmpty" class="note" style="display:${S.ret.length ? 'none' : 'block'};padding:18px 0">No bills found.</div>`;
 }
 
 // Translations
@@ -3003,6 +3703,9 @@ const DIC = [
   'Send Screenshot on WhatsApp', 'स्क्रीनशॉट व्हॉट्सअ‍ॅपवर पाठवा',
   'Send on WhatsApp', 'व्हॉट्सअ‍ॅपवर पाठवा',
   'Send Bill on WhatsApp', 'व्हॉट्सअ‍ॅपवर बिल पाठवा',
+  'Search retailer...', 'विक्रेता शोधा...',
+  'Search', 'शोधा',
+  'No bills found.', 'कोणतेही बिल आढळले नाही.',
   'WhatsApp', 'व्हॉट्सअ‍ॅप',
   'Print', 'प्रिंट करा',
   'Payments & Collections', 'पेमेंट व वसुली',

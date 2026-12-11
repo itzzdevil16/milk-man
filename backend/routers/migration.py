@@ -56,9 +56,9 @@ def migrate_localstorage_data(payload: Dict[str, Any], dry_run: bool = False, cu
                             INSERT INTO products (id, brand, name, name_mr, pack_size, rate, pouches_per_crate, is_active, display_order)
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                             ON CONFLICT (id) DO UPDATE SET
-                                brand = EXCLUDED.brand, name = EXCLUDED.name,
+                                brand = EXCLUDED.brand, name = EXCLUDED.name, name_mr = EXCLUDED.name_mr,
                                 rate = EXCLUDED.rate, pouches_per_crate = EXCLUDED.pouches_per_crate,
-                                updated_at = NOW();
+                                is_active = EXCLUDED.is_active, updated_at = NOW();
                         """, (
                             p["id"], p["brand"], p["name"], p.get("mr", p.get("name_mr", p["name"])),
                             p.get("packSize", p.get("pack_size", "500ml")), float(p["rate"]),
