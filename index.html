@@ -1680,25 +1680,142 @@ function getBrandProducts(brand, autoCreate = false) {
   return { cow: cow || null, fc: fc || null };
 }
 
+function ensureRegBrand(brand) {
+  const b = (brand || '').trim();
+  if (!b) return;
+  if (!Array.isArray(S.regBrands) || !S.regBrands.length) {
+    S.regBrands = ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+  }
+  if (!S.regBrands.some(x => (x || '').toLowerCase() === b.toLowerCase())) {
+    S.regBrands.push(b);
+  }
+}
+
+function cleanupEmptyRegBrand(brand) {
+  const b = (brand || '').trim();
+  if (!b || !Array.isArray(S.regBrands) || S.regBrands.length <= 1) return;
+  const remaining = activeProds().some(x => (x.brand || '').toLowerCase() === b.toLowerCase());
+  if (!remaining) {
+    const filtered = S.regBrands.filter(x => (x || '').toLowerCase() !== b.toLowerCase());
+    if (filtered.length > 0) S.regBrands = filtered;
+  }
+}
+
+function getBrandOrderedProducts(brand) {
+  const prods = activeProds().filter(p => (p.brand || '').toLowerCase() === (brand || '').toLowerCase());
+  if (!prods.length) return [];
+  const bp = getBrandProducts(brand, false);
+  const ordered = [];
+  const seen = new Set();
+  if (bp.cow) { ordered.push({ p: bp.cow, kind: 'cow' }); seen.add(bp.cow.id); }
+  if (bp.fc && !seen.has(bp.fc.id)) { ordered.push({ p: bp.fc, kind: 'fc' }); seen.add(bp.fc.id); }
+  prods.forEach(p => {
+    if (!seen.has(p.id)) {
+      ordered.push({ p, kind: 'other' });
+      seen.add(p.id);
+    }
+  });
+  return ordered;
+}
+
 function getRegBrandGroups() {
   const brands = (S.regBrands && S.regBrands.length) ? S.regBrands : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
-  return brands.map(b => {
-    const bp = getBrandProducts(b, false);
-    const cols = [];
-    if (bp.cow) cols.push({ p: bp.cow, kind: 'cow' });
-    if (bp.fc) cols.push({ p: bp.fc, kind: 'fc' });
-    return { brand: b, cols };
-  }).filter(g => g.cols.length > 0);
+  return brands.map(b => ({ brand: b, cols: getBrandOrderedProducts(b) })).filter(g => g.cols.length > 0);
 }
 
 function getRegProds() {
   return getRegBrandGroups().flatMap(g => g.cols.map(c => c.p));
 }
 
+function openAddBrandProdModal(brand) {
+  const b = (brand || '').trim();
+  if (!b) return;
+  const d = $('#dlg');
+  d.style.maxWidth = '460px';
+  d.style.width = '92vw';
+  d.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;border-bottom:1px solid var(--bd);padding-bottom:8px">
+      <h3 style="margin:0;font-size:17px">➕ Add Product — ${esc(b)}</h3>
+      <button type="button" onclick="$('#dlg').close()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--mu);line-height:1">✕</button>
+    </div>
+    <label style="display:block;font-size:12px;font-weight:600">
+      Brand
+      <input id="abp_brand" value="${esc(b)}" readonly style="margin-top:4px;opacity:0.85">
+    </label>
+    <label style="display:block;font-size:12px;font-weight:600">
+      Product Name / Pack
+      <input id="abp_name" placeholder="e.g. Dahi 200g, Cow 500ml, Tak..." style="margin-top:4px" autofocus>
+    </label>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label style="display:block;font-size:12px;font-weight:600">
+        Rate ₹
+        <input id="abp_rate" type="number" min="0" step="any" placeholder="0.00" style="margin-top:4px">
+      </label>
+      <label style="display:block;font-size:12px;font-weight:600">
+        Pouches / crate
+        <input id="abp_cap" type="number" min="1" value="12" style="margin-top:4px">
+      </label>
+    </div>
+    <div class="bar" style="justify-content:flex-end;margin-top:14px;margin-bottom:0">
+      <button type="button" onclick="$('#dlg').close()">Cancel</button>
+      <button type="button" class="p" onclick="saveAddBrandProdModal()">Add Product</button>
+    </div>
+  `;
+  d.showModal();
+}
+
+function saveAddBrandProdModal() {
+  const b = ($('#abp_brand').value || '').trim();
+  const n = ($('#abp_name').value || '').trim();
+  const rtVal = $('#abp_rate').value;
+  const rt = +rtVal;
+  const cap = Math.max(1, Math.floor(+$('#abp_cap').value || 12));
+  if (!b) return toast('Please enter brand name');
+  if (!n) return toast('Please enter product name');
+  if (rtVal === '' || isNaN(rt) || rt < 0) return toast('Please enter valid rate');
+
+  S.prod.push({
+    id: 'p' + S.seq++,
+    brand: b,
+    name: n,
+    mr: n,
+    cap: cap,
+    rate: rt,
+    isActive: true
+  });
+  ensureRegBrand(b);
+  log('Product added', `${b} - ${n} (₹${rt}, ${cap}/crate)`);
+  save();
+  $('#dlg').close();
+  go();
+  toast(`✅ Product "${b} ${n}" added to Daily Register!`);
+}
+
 function openMilkBrandsModal() {
   const d = $('#dlg');
   d.style.maxWidth = '780px';
   d.style.width = '95vw';
+
+  const draftEdits = {};
+  let activeAddBrand = '';
+
+  const captureDrafts = () => {
+    d.querySelectorAll('input[id^="mb_name_"]').forEach(el => {
+      const pid = el.id.slice('mb_name_'.length);
+      draftEdits[pid] = draftEdits[pid] || {};
+      draftEdits[pid].name = el.value;
+    });
+    d.querySelectorAll('input[id^="mb_rate_"]').forEach(el => {
+      const pid = el.id.slice('mb_rate_'.length);
+      draftEdits[pid] = draftEdits[pid] || {};
+      draftEdits[pid].rate = el.value;
+    });
+    d.querySelectorAll('input[id^="mb_cap_"]').forEach(el => {
+      const pid = el.id.slice('mb_cap_'.length);
+      draftEdits[pid] = draftEdits[pid] || {};
+      draftEdits[pid].cap = el.value;
+    });
+  };
 
   const renderModal = () => {
     const brands = (S.regBrands && S.regBrands.length) ? S.regBrands : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
@@ -1710,77 +1827,80 @@ function openMilkBrandsModal() {
           <h3 style="margin:0;font-size:18px;display:flex;align-items:center;gap:6px">
             <span>🥛</span> <span>${S.cfg.mr ? 'दूध ब्रँड व उत्पादन दर' : 'Milk Brands & Product Rates'}</span>
           </h3>
-          <p class="sub" style="margin:2px 0 0;font-size:12px">${S.cfg.mr ? 'दैनिक नोंदवहीसाठी ब्रँड निवडा आणि गाय व म्हैस दूधाचे नाव, दर व क्रेट क्षमता थेट संपादित करा.' : 'Manage milk brands and edit Cow & Buffalo/FC product names, rates, and crate capacities directly.'}</p>
+          <p class="sub" style="margin:2px 0 0;font-size:12px">${S.cfg.mr ? 'दैनिक नोंदवहीसाठी ब्रँड निवडा आणि सर्व उत्पादनांचे नाव, दर व क्रेट क्षमता थेट संपादित करा.' : 'Manage milk brands, edit all product names, rates, and crate capacities, or add new products per brand.'}</p>
         </div>
         <button type="button" onclick="$('#dlg').close()" style="background:none;border:none;font-size:22px;cursor:pointer;color:var(--mu);line-height:1">✕</button>
       </div>
 
       <div style="max-height:60vh;overflow-y:auto;padding-right:4px">
         ${brands.map((b, idx) => {
-          const bp = getBrandProducts(b, false);
-          const colCount = (bp.cow ? 1 : 0) + (bp.fc ? 1 : 0);
+          const brandCols = getBrandOrderedProducts(b);
+          const colCount = brandCols.length;
+          const isAddingHere = activeAddBrand.toLowerCase() === b.toLowerCase();
           return `
             <div class="box" style="margin-bottom:12px;border:1px solid var(--bd);padding:12px;background:var(--sf,#f8fafc)">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px">
                 <div style="display:flex;align-items:center;gap:8px">
                   <span style="font-size:16px">🏷️</span>
                   <b style="font-size:15px;color:var(--p)">${esc(b)}</b>
                   <span class="pill" style="font-size:11px">${colCount} Column${colCount === 1 ? '' : 's'}</span>
                 </div>
-                <div style="display:flex;gap:6px">
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <button type="button" class="s" style="padding:2px 8px;font-size:12px" data-brand="${esc(b)}" onclick="toggleBrandInlineAdd(this.dataset.brand)" title="Add product to ${esc(b)}">➕ Add Product</button>
                   ${idx > 0 ? `<button type="button" class="s" style="padding:2px 8px;font-size:12px" onclick="moveRegBrand(${idx}, -1)" title="Move Up">▲</button>` : ''}
                   ${idx < brands.length - 1 ? `<button type="button" class="s" style="padding:2px 8px;font-size:12px" onclick="moveRegBrand(${idx}, 1)" title="Move Down">▼</button>` : ''}
-                  ${brands.length > 1 ? `<button type="button" class="s" style="padding:2px 8px;font-size:12px;color:var(--rd);border-color:var(--rd)" onclick="removeRegBrand('${esc(b)}')" title="Remove Brand from Register">🗑️ Remove</button>` : ''}
+                  ${brands.length > 1 ? `<button type="button" class="s" style="padding:2px 8px;font-size:12px;color:var(--rd);border-color:var(--rd)" data-brand="${esc(b)}" onclick="removeRegBrand(this.dataset.brand)" title="Remove Brand from Register">🗑️ Remove</button>` : ''}
                 </div>
               </div>
+              ${isAddingHere ? `
+                <div style="background:var(--bg,#fff);border:1px dashed var(--bd);border-radius:6px;padding:8px;margin-bottom:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+                  <label style="font-size:11px;color:var(--mu);flex:1;min-width:150px">
+                    Product Name
+                    <input id="mb_add_name" placeholder="e.g. Dahi 200g, Cow 1L..." style="width:100%;margin-top:2px">
+                  </label>
+                  <label style="font-size:11px;color:var(--mu);width:95px">
+                    Rate ₹
+                    <input id="mb_add_rate" type="number" min="0" step="any" placeholder="0.00" style="width:100%;margin-top:2px">
+                  </label>
+                  <label style="font-size:11px;color:var(--mu);width:100px">
+                    Pouches / Crate
+                    <input id="mb_add_cap" type="number" min="1" value="12" style="width:100%;margin-top:2px">
+                  </label>
+                  <button type="button" class="p s" data-brand="${esc(b)}" onclick="confirmBrandInlineAdd(this.dataset.brand)" style="padding:6px 12px">Add</button>
+                  <button type="button" class="s" onclick="toggleBrandInlineAdd('')" style="padding:6px 10px">Cancel</button>
+                </div>
+              ` : ''}
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-                <!-- Cow Column -->
-                <div style="background:var(--bg,#fff);border:1px solid var(--bd);border-radius:6px;padding:8px">
-                  <div style="font-weight:600;font-size:13px;color:#1e3a8a;margin-bottom:6px;display:flex;align-items:center;gap:4px">
-                    <span>🐄</span> <span>Column 1: Cow (गाय दूध)</span>
-                  </div>
-                  ${bp.cow ? `
-                  <div style="display:flex;flex-direction:column;gap:6px">
-                    <label style="font-size:11px;color:var(--mu);display:block">
-                      Product Name
-                      <input id="mb_name_${bp.cow.id}" value="${esc(bp.cow.name)}" style="width:100%;margin-top:2px" placeholder="e.g. Cow 500ml">
-                    </label>
-                    <div style="display:flex;gap:8px">
-                      <label style="font-size:11px;color:var(--mu);flex:1">
-                        Rate ₹
-                        <input id="mb_rate_${bp.cow.id}" type="number" step="any" min="0" value="${bp.cow.rate}" style="width:100%;margin-top:2px">
-                      </label>
-                      <label style="font-size:11px;color:var(--mu);flex:1">
-                        Pouches / Crate
-                        <input id="mb_cap_${bp.cow.id}" type="number" min="1" value="${bp.cow.cap}" style="width:100%;margin-top:2px">
-                      </label>
+                ${brandCols.length ? brandCols.map((col, colIdx) => {
+                  const p = col.p;
+                  const draft = draftEdits[p.id] || {};
+                  const nameVal = draft.name !== undefined ? draft.name : p.name;
+                  const rateVal = draft.rate !== undefined ? draft.rate : p.rate;
+                  const capVal = draft.cap !== undefined ? draft.cap : p.cap;
+                  return `
+                    <div style="background:var(--bg,#fff);border:1px solid var(--bd);border-radius:6px;padding:8px">
+                      <div style="font-weight:600;font-size:13px;color:var(--p);margin-bottom:6px;display:flex;align-items:center;gap:4px">
+                        <span>🥛</span> <span>Column ${colIdx + 1}: ${esc(nameVal)}</span>
+                      </div>
+                      <div style="display:flex;flex-direction:column;gap:6px">
+                        <label style="font-size:11px;color:var(--mu);display:block">
+                          Product Name
+                          <input id="mb_name_${p.id}" value="${esc(nameVal)}" style="width:100%;margin-top:2px" placeholder="Product name">
+                        </label>
+                        <div style="display:flex;gap:8px">
+                          <label style="font-size:11px;color:var(--mu);flex:1">
+                            Rate ₹
+                            <input id="mb_rate_${p.id}" type="number" step="any" min="0" value="${esc(rateVal)}" style="width:100%;margin-top:2px">
+                          </label>
+                          <label style="font-size:11px;color:var(--mu);flex:1">
+                            Pouches / Crate
+                            <input id="mb_cap_${p.id}" type="number" min="1" value="${esc(capVal)}" style="width:100%;margin-top:2px">
+                          </label>
+                        </div>
+                      </div>
                     </div>
-                  </div>` : `<div class="note" style="padding:10px 0">No active Cow product for ${esc(b)}.</div>`}
-                </div>
-
-                <!-- Buffalo / FC Column -->
-                <div style="background:var(--bg,#fff);border:1px solid var(--bd);border-radius:6px;padding:8px">
-                  <div style="font-weight:600;font-size:13px;color:#78350f;margin-bottom:6px;display:flex;align-items:center;gap:4px">
-                    <span>🥛</span> <span>Column 2: Buffalo / FC (म्हैस / फुल क्रीम)</span>
-                  </div>
-                  ${bp.fc ? `
-                  <div style="display:flex;flex-direction:column;gap:6px">
-                    <label style="font-size:11px;color:var(--mu);display:block">
-                      Product Name
-                      <input id="mb_name_${bp.fc.id}" value="${esc(bp.fc.name)}" style="width:100%;margin-top:2px" placeholder="e.g. FC 500ml">
-                    </label>
-                    <div style="display:flex;gap:8px">
-                      <label style="font-size:11px;color:var(--mu);flex:1">
-                        Rate ₹
-                        <input id="mb_rate_${bp.fc.id}" type="number" step="any" min="0" value="${bp.fc.rate}" style="width:100%;margin-top:2px">
-                      </label>
-                      <label style="font-size:11px;color:var(--mu);flex:1">
-                        Pouches / Crate
-                        <input id="mb_cap_${bp.fc.id}" type="number" min="1" value="${bp.fc.cap}" style="width:100%;margin-top:2px">
-                      </label>
-                    </div>
-                  </div>` : `<div class="note" style="padding:10px 0">No active Buffalo / FC product for ${esc(b)}.</div>`}
-                </div>
+                  `;
+                }).join('') : `<div class="note" style="padding:10px 0">No active products for ${esc(b)}.</div>`}
               </div>
             </div>
           `;
@@ -1811,7 +1931,43 @@ function openMilkBrandsModal() {
     `;
   };
 
+  window.toggleBrandInlineAdd = (brandName) => {
+    captureDrafts();
+    activeAddBrand = (activeAddBrand.toLowerCase() === (brandName || '').toLowerCase()) ? '' : (brandName || '');
+    renderModal();
+  };
+
+  window.confirmBrandInlineAdd = (brandName) => {
+    captureDrafts();
+    const nEl = $('#mb_add_name');
+    const rEl = $('#mb_add_rate');
+    const cEl = $('#mb_add_cap');
+    const n = (nEl && nEl.value ? nEl.value.trim() : '');
+    const rtVal = rEl ? rEl.value : '';
+    const rt = +rtVal;
+    const cap = Math.max(1, Math.floor(+(cEl && cEl.value) || 12));
+    if (!n) return toast('Please enter product name');
+    if (rtVal === '' || isNaN(rt) || rt < 0) return toast('Please enter valid rate');
+
+    S.prod.push({
+      id: 'p' + S.seq++,
+      brand: brandName,
+      name: n,
+      mr: n,
+      cap: cap,
+      rate: rt,
+      isActive: true
+    });
+    ensureRegBrand(brandName);
+    log('Product added', `${brandName} - ${n} (₹${rt}, ${cap}/crate)`);
+    activeAddBrand = '';
+    save();
+    renderModal();
+    toast(`✅ Product "${brandName} ${n}" added!`);
+  };
+
   window.moveRegBrand = (idx, dir) => {
+    captureDrafts();
     const brands = (S.regBrands && S.regBrands.length) ? [...S.regBrands] : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
     const target = idx + dir;
     if (target < 0 || target >= brands.length) return;
@@ -1823,6 +1979,7 @@ function openMilkBrandsModal() {
   };
 
   window.removeRegBrand = (brandName) => {
+    captureDrafts();
     let brands = (S.regBrands && S.regBrands.length) ? [...S.regBrands] : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
     if (brands.length <= 1) return toast('At least one milk brand must remain in the register');
     S.regBrands = brands.filter(b => b !== brandName);
@@ -1830,35 +1987,48 @@ function openMilkBrandsModal() {
   };
 
   window.addRegBrand = () => {
+    captureDrafts();
     const inp = $('#newBrandName');
     const val = (inp && inp.value ? inp.value.trim() : '');
     if (!val) return toast('Please enter brand name');
     let brands = (S.regBrands && S.regBrands.length) ? [...S.regBrands] : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
     if (brands.some(b => b.toLowerCase() === val.toLowerCase())) return toast('Brand already added');
-    getBrandProducts(val, true);
+    const existingCount = activeProds().filter(p => (p.brand || '').toLowerCase() === val.toLowerCase()).length;
+    if (existingCount === 0) {
+      getBrandProducts(val, true);
+    }
     brands.push(val);
     S.regBrands = brands;
     renderModal();
   };
 
   window.saveMilkBrandsModal = () => {
+    captureDrafts();
     const brands = (S.regBrands && S.regBrands.length) ? S.regBrands : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
     brands.forEach(b => {
-      const bp = getBrandProducts(b, false);
-      [bp.cow, bp.fc].filter(Boolean).forEach(p => {
-        const nameEl = $('#mb_name_' + p.id);
-        const rateEl = $('#mb_rate_' + p.id);
-        const capEl = $('#mb_cap_' + p.id);
-        if (nameEl && nameEl.value.trim()) p.name = nameEl.value.trim();
-        if (rateEl && rateEl.value !== '') {
-          const newRt = Math.max(0, +rateEl.value || 0);
+      getBrandOrderedProducts(b).map(c => c.p).forEach(p => {
+        const draft = draftEdits[p.id] || {};
+        const nameVal = draft.name !== undefined ? draft.name : '';
+        const rateVal = draft.rate !== undefined ? draft.rate : '';
+        const capVal = draft.cap !== undefined ? draft.cap : '';
+        if (nameVal.trim()) {
+          const newN = nameVal.trim();
+          const oldN = p.name;
+          if (oldN !== newN) {
+            if (!p.mr || p.mr === oldN) p.mr = newN;
+            p.name = newN;
+            log('Product renamed', `${p.brand}: ${oldN} → ${newN}`);
+          }
+        }
+        if (rateVal !== '') {
+          const newRt = Math.max(0, +rateVal || 0);
           if (p.rate !== newRt) {
             log('Rate changed', `${p.brand} ${p.name}: ₹${p.rate} → ₹${newRt}`);
             p.rate = newRt;
           }
         }
-        if (capEl && capEl.value !== '') {
-          const newCap = Math.max(1, Math.floor(+capEl.value || 12));
+        if (capVal !== '') {
+          const newCap = Math.max(1, Math.floor(+capVal || 12));
           if (p.cap !== newCap) {
             log('Capacity changed', `${p.brand} ${p.name}: ${p.cap} → ${newCap} pouches/crate`);
             p.cap = newCap;
@@ -1885,11 +2055,10 @@ function pReg() {
   const P = cols.map(c => c.p);
   let h = `<h1>Daily Register</h1><p class="sub">Retailers × milk brands (Cow & Buffalo/FC columns) with crate tracking. Quantities automatically advance the Monthly Excel ledger row-by-row.</p>
 <div class="bar"><label>Business date<input type="date" id="dt" value="${D}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}${regPill()}<button class="s" onclick="openMilkBrandsModal()" title="Edit milk brands & rates" style="font-weight:600">✏️ Edit Brands</button><button class="s" onclick="openBatchZeroModal()" title="View & manage bag delivery retailers">🎒 Bag Retailers</button><button onclick="copyReg()">Copy CSV</button><button onclick="exportRegXLSX()">⬇ Download Register (.xlsx)</button><button onclick="window.print()">Print</button></div>
-<div class="tw"><table class="reg" id="reg"><thead><tr><th class="st" rowspan="2">Retailer</th>${groups.map(g => `<th colspan="${g.cols.length}" class="brand-hd">${esc(g.brand)}</th>`).join('')}<th rowspan="2" class="g" style="text-align:right;vertical-align:middle" title="Total milk amount in Rupees">Total ₹<br><span style="font-size:10px;font-weight:normal">(एकूण रु.)</span></th><th colspan="4" class="g" style="letter-spacing:0.3px">Total Crates <span style="font-size:11px;font-weight:normal;opacity:0.9;margin-left:4px">( Prev + Given − Returned = Total )</span></th></tr><tr>${cols.map(c => {
+<div class="tw"><table class="reg" id="reg"><thead><tr><th class="st" rowspan="2">Retailer</th>${groups.map(g => `<th colspan="${g.cols.length}" class="brand-hd"><div style="display:inline-flex;align-items:center;justify-content:center;gap:6px"><span>${esc(g.brand)}</span><button type="button" class="s" style="padding:1px 6px;font-size:11px;line-height:1.2" data-brand="${esc(g.brand)}" onclick="openAddBrandProdModal(this.dataset.brand)" title="Add product to ${esc(g.brand)}">+</button></div></th>`).join('')}<th rowspan="2" class="g" style="text-align:right;vertical-align:middle" title="Total milk amount in Rupees">Total ₹<br><span style="font-size:10px;font-weight:normal">(एकूण रु.)</span></th><th colspan="4" class="g" style="letter-spacing:0.3px">Total Crates <span style="font-size:11px;font-weight:normal;opacity:0.9;margin-left:4px">( Prev + Given − Returned = Total )</span></th></tr><tr>${cols.map(c => {
     const p = c.p;
-    const isCow = c.kind === 'cow';
     const border = c.isBrandStart ? 'class="brand-sep"' : '';
-    return `<th ${border} title="${esc(p.name)} (${inr(rate(p, D))})">${isCow ? 'Cow<br><span style="font-size:10px;font-weight:normal">(गाय)</span>' : 'Buffalo / FC<br><span style="font-size:10px;font-weight:normal">(म्हेस)</span>'}</th>`;
+    return `<th ${border} title="${esc(p.brand)} - ${esc(p.name)} (${inr(rate(p, D))})">${esc(p.name)}</th>`;
   }).join('')}<th class="g" title="Crates retailer already had from yesterday" style="text-align:right">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th title="Crates delivered today with milk (type 0 if milk taken in bags)" style="text-align:right">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th title="Empty crates returned today" style="text-align:right">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th title="Total crates currently with retailer" style="text-align:right">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th></tr></thead><tbody>`;
   S.ret.forEach((r, i) => {
     h += `<tr><td class="st">${esc(r.name)}<small>${r.id} · ${r.route}</small></td>`;
@@ -2055,7 +2224,7 @@ function copy(txt) {
 function copyReg() {
   const cols = getRegBrandGroups().flatMap(g => g.cols);
   const P = cols.map(c => c.p);
-  const L = [['Retailer', ...cols.map(c => c.p.brand + ' ' + (c.kind === 'cow' ? 'Cow' : 'FC') + ' (' + c.p.name + ')'), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'].join(',')];
+  const L = [['Retailer', ...cols.map(c => c.p.brand + ' ' + c.p.name), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'].join(',')];
   S.ret.forEach(r => {
     const x = dayTot(r.id, D);
     L.push([`"${r.name}"`, ...P.map(p => ord(r.id, p.id) ?? ''), x.o, x.iss, x.rt, x.c].join(','));
@@ -2067,7 +2236,7 @@ function exportRegXLSX() {
   const cols = getRegBrandGroups().flatMap(g => g.cols);
   const P = cols.map(c => c.p);
   const rows = [];
-  const h1 = ['Retailer', ...cols.map(c => c.p.brand + ' ' + (c.kind === 'cow' ? 'Cow' : 'FC') + ' (' + c.p.name + ')'), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'];
+  const h1 = ['Retailer', ...cols.map(c => c.p.brand + ' ' + c.p.name), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'];
   rows.push(h1);
   S.ret.forEach(r => {
     const row = [r.name];
@@ -2603,6 +2772,8 @@ function setBrand(id, v) {
   const oldB = p.brand;
   if (oldB === newB) return;
   p.brand = newB;
+  ensureRegBrand(newB);
+  cleanupEmptyRegBrand(oldB);
   log('Brand changed', `${oldB} → ${newB} (${p.name})`);
   save();
   toast(`Brand updated to "${newB}"`);
@@ -2690,12 +2861,15 @@ function saveEditProdModal(id) {
   if (!n) return toast('Product name cannot be empty');
   if (rtVal === '' || isNaN(rt) || rt < 0) return toast('Please enter valid rate');
 
+  const oldB = p.brand;
   const oldDesc = `${p.brand} ${p.name} (₹${p.rate}, ${p.cap}/cr)`;
   p.brand = b;
   p.name = n;
   p.mr = mr || n;
   p.rate = rt;
   p.cap = cap;
+  ensureRegBrand(b);
+  if ((oldB || '').toLowerCase() !== b.toLowerCase()) cleanupEmptyRegBrand(oldB);
   log('Product edited', `${oldDesc} → ${b} ${n} (₹${rt}, ${cap}/cr)`);
   save();
   $('#dlg').close();
@@ -2765,6 +2939,7 @@ function addProd() {
     rate: rt,
     isActive: true
   });
+  ensureRegBrand(b);
 
   log('Product added', `${b} - ${n} (₹${rt}, ${cap}/crate)`);
   save();
