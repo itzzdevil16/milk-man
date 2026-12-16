@@ -377,6 +377,14 @@ tr:hover td {
   background: rgba(229, 163, 76, 0.05);
 }
 
+.reg thead {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+.reg thead th {
+  position: static;
+}
 .reg .st {
   position: sticky;
   left: 0;
@@ -388,6 +396,26 @@ tr:hover td {
 .reg th.st {
   background: var(--gl);
   z-index: 3;
+}
+.reg thead th.st {
+  position: sticky;
+  left: 0;
+  z-index: 5;
+}
+.reg th.reg-col-edit {
+  cursor: pointer;
+  transition: background-color .15s;
+}
+.reg th.reg-col-edit:hover {
+  background: var(--hat);
+}
+.reg th.reg-col-edit .reg-edit-ico {
+  font-size: 10px;
+  opacity: 0.55;
+  margin-left: 3px;
+}
+.reg th.reg-col-edit:hover .reg-edit-ico {
+  opacity: 1;
 }
 .reg small {
   display: block;
@@ -807,6 +835,7 @@ async function hydrateFromPostgres() {
         rate: parseFloat(p.rate),
         isActive: p.is_active !== false
       }));
+      syncRegBrandsFromProds();
       updated = true;
     }
     if (retsRes.ok && retsRes.data && retsRes.data.length > 0) {
@@ -860,7 +889,7 @@ const toast = m => {
 };
 
 // ---- Business calculations ----
-const activeProds = () => (S.prod || []).filter(p => p.isActive !== false && p.is_active !== false);
+function activeProds() { return (S.prod || []).filter(p => p.isActive !== false && p.is_active !== false); }
 const act = () => S.tx.filter(t => !t.void), RT = id => S.ret.find(r => r.id == id) || { name: id, route: '', open: {}, prevOut: 0 }, brandCap = b => { const p = activeProds().find(p => p.brand == b) || S.prod.find(p => p.brand == b); return p ? p.cap : 12; };
 const bal = (r, b, d, inc) => { const rt = RT(r); return (rt.open && rt.open[b] || 0) + act().filter(t => t.r == r && t.b == b && (inc ? t.date <= d : t.date < d)).reduce((a, t) => a + t.iss - t.ret, 0); };
 const day = (r, b, d) => { const T = act().filter(t => t.r == r && t.b == b && t.date == d), iss = sum(T, 'iss'), rt = sum(T, 'ret'), o = bal(r, b, d); return { o, iss, rt, c: o + iss - rt }; };
@@ -929,11 +958,10 @@ const rate = (p, d, r) => {
     const cr = +S.retRates[rid][pid];
     if (!isNaN(cr) && cr >= 0) return cr;
   }
-  const snapRate = (S.snap && S.snap[d]) ? S.snap[d][pid] : undefined;
-  if (snapRate != null) return snapRate;
-  if (p && p.rate != null) return p.rate;
   const prodObj = S.prod ? S.prod.find(x => x.id === pid) : null;
-  return prodObj ? prodObj.rate : 0;
+  if (prodObj && prodObj.rate != null) return prodObj.rate;
+  if (p && p.rate != null) return p.rate;
+  return 0;
 }, line = (r, d) => S.prod.map(p => ({ p, q: ((S.orders[d] || {})[r] || {})[p.id] || 0, rt: rate(p, d, r) })).filter(x => x.q), billed = (r, d) => line(r, d).reduce((a, x) => a + x.q * x.rt, 0), paid = (r, d) => S.pay.filter(x => x.r == r && !x.void && (!d || x.date == d)).reduce((a, x) => a + x.amt, 0), allb = r => Object.keys(S.orders).reduce((a, d) => a + billed(r, d), 0), outst = r => (RT(r).prevOut || 0) + allb(r) - paid(r), fb = n => n < 0 ? '<span class="pill a">Advance ' + inr(-n) + '</span>' : inr(n), fin = () => S.fin[D] || 'Open', regPill = () => `<span class="pill ${fin() == 'Finalized' ? 'r' : ''}">Register: ${fin()}</span>`, pn = id => { const p = S.prod.find(x => x.id == id); return p ? p.brand + ' ' + p.name : id; }, held = r => balTot(r, TODAY, 1), inv = (r, d) => S.cfg.pre + '-' + d.replace(/-/g, '') + '-' + r;
 
 function rows() {
@@ -1686,6 +1714,7 @@ function ensureRegBrand(brand) {
   if (!Array.isArray(S.regBrands) || !S.regBrands.length) {
     S.regBrands = ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
   }
+  syncRegBrandsFromProds();
   if (!S.regBrands.some(x => (x || '').toLowerCase() === b.toLowerCase())) {
     S.regBrands.push(b);
   }
@@ -1702,24 +1731,33 @@ function cleanupEmptyRegBrand(brand) {
 }
 
 function getBrandOrderedProducts(brand) {
-  const prods = activeProds().filter(p => (p.brand || '').toLowerCase() === (brand || '').toLowerCase());
-  if (!prods.length) return [];
-  const bp = getBrandProducts(brand, false);
-  const ordered = [];
+  const bKey = (brand || '').trim().toLowerCase();
+  const prods = activeProds().filter(p => (p.brand || '').trim().toLowerCase() === bKey);
+  return prods.map(p => ({ p }));
+}
+
+function syncRegBrandsFromProds() {
+  const prods = activeProds();
+  const existing = Array.isArray(S.regBrands) && S.regBrands.length ? S.regBrands : [...BR];
   const seen = new Set();
-  if (bp.cow) { ordered.push({ p: bp.cow, kind: 'cow' }); seen.add(bp.cow.id); }
-  if (bp.fc && !seen.has(bp.fc.id)) { ordered.push({ p: bp.fc, kind: 'fc' }); seen.add(bp.fc.id); }
-  prods.forEach(p => {
-    if (!seen.has(p.id)) {
-      ordered.push({ p, kind: 'other' });
-      seen.add(p.id);
-    }
-  });
-  return ordered;
+  const synced = [];
+  const pushIfActive = b => {
+    const clean = (b || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    if (!prods.some(p => (p.brand || '').trim().toLowerCase() === key)) return;
+    seen.add(key);
+    synced.push(clean);
+  };
+  existing.forEach(pushIfActive);
+  prods.forEach(p => pushIfActive(p.brand));
+  S.regBrands = synced;
+  return synced;
 }
 
 function getRegBrandGroups() {
-  const brands = (S.regBrands && S.regBrands.length) ? S.regBrands : ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
+  const brands = syncRegBrandsFromProds();
   return brands.map(b => ({ brand: b, cols: getBrandOrderedProducts(b) })).filter(g => g.cols.length > 0);
 }
 
@@ -2025,6 +2063,7 @@ function openMilkBrandsModal() {
           if (p.rate !== newRt) {
             log('Rate changed', `${p.brand} ${p.name}: ₹${p.rate} → ₹${newRt}`);
             p.rate = newRt;
+            if (S.snap) Object.keys(S.snap).forEach(dt => { if (S.snap[dt]) S.snap[dt][p.id] = newRt; });
           }
         }
         if (capVal !== '') {
@@ -2057,8 +2096,8 @@ function pReg() {
 <div class="bar"><label>Business date<input type="date" id="dt" value="${D}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}${regPill()}<button class="s" onclick="openMilkBrandsModal()" title="Edit milk brands & rates" style="font-weight:600">✏️ Edit Brands</button><button class="s" onclick="openBatchZeroModal()" title="View & manage bag delivery retailers">🎒 Bag Retailers</button><button onclick="copyReg()">Copy CSV</button><button onclick="exportRegXLSX()">⬇ Download Register (.xlsx)</button><button onclick="window.print()">Print</button></div>
 <div class="tw"><table class="reg" id="reg"><thead><tr><th class="st" rowspan="2">Retailer</th>${groups.map(g => `<th colspan="${g.cols.length}" class="brand-hd"><div style="display:inline-flex;align-items:center;justify-content:center;gap:6px"><span>${esc(g.brand)}</span><button type="button" class="s" style="padding:1px 6px;font-size:11px;line-height:1.2" data-brand="${esc(g.brand)}" onclick="openAddBrandProdModal(this.dataset.brand)" title="Add product to ${esc(g.brand)}">+</button></div></th>`).join('')}<th rowspan="2" class="g" style="text-align:right;vertical-align:middle" title="Total milk amount in Rupees">Total ₹<br><span style="font-size:10px;font-weight:normal">(एकूण रु.)</span></th><th colspan="4" class="g" style="letter-spacing:0.3px">Total Crates <span style="font-size:11px;font-weight:normal;opacity:0.9;margin-left:4px">( Prev + Given − Returned = Total )</span></th></tr><tr>${cols.map(c => {
     const p = c.p;
-    const border = c.isBrandStart ? 'class="brand-sep"' : '';
-    return `<th ${border} title="${esc(p.brand)} - ${esc(p.name)} (${inr(rate(p, D))})">${esc(p.name)}</th>`;
+    const cls = c.isBrandStart ? 'brand-sep reg-col-edit' : 'reg-col-edit';
+    return `<th class="${cls}" data-pid="${esc(p.id)}" onclick="openEditProdModal(this.dataset.pid)" title="Click to edit ${esc(p.brand)} - ${esc(p.name)} (${inr(rate(p, D))})">${esc(p.name)}<span class="reg-edit-ico" aria-hidden="true">✎</span></th>`;
   }).join('')}<th class="g" title="Crates retailer already had from yesterday" style="text-align:right">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th title="Crates delivered today with milk (type 0 if milk taken in bags)" style="text-align:right">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th title="Empty crates returned today" style="text-align:right">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th title="Total crates currently with retailer" style="text-align:right">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th></tr></thead><tbody>`;
   S.ret.forEach((r, i) => {
     h += `<tr><td class="st">${esc(r.name)}<small>${r.id} · ${r.route}</small></td>`;
@@ -2384,6 +2423,7 @@ function fix() {
   if (!Array.isArray(S.regBrands) || !S.regBrands.length) {
     S.regBrands = ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
   }
+  syncRegBrandsFromProds();
 }
 
 const T = (h, r, l = 1) => `<div class="tw"><table><tr>${h.map((x, i) => `<th class="${i < l ? 'l' : ''}">${x}</th>`).join('')}</tr>${r.map(x => `<tr>${x.map((v, i) => `<td class="${i < l ? 'l' : ''}">${v}</td>`).join('')}</tr>`).join('') || `<tr><td class="l" colspan="${h.length}">Nothing yet</td></tr>`}</table></div>`, csv = (h, r) => { CSV = [h, ...r].map(x => x.map(v => '"' + String(v).replace(/<[^>]*>/g, '') + '"').join(',')).join('\n'); }, dt = () => `<label style="cursor:pointer">Date<input type="date" value="${D}" style="cursor:pointer" onclick="try{this.showPicker()}catch(e){}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)" style="margin-left:6px">Reset to Today</button>` : ''}`;
@@ -2552,17 +2592,53 @@ function allBrands() {
 function pProd() {
   const brandsList = allBrands();
   const prods = activeProds();
+  const orderedBrands = syncRegBrandsFromProds();
+
+  const brandSections = orderedBrands.map((b, idx) => {
+    const brandProds = prods.filter(p => (p.brand || '').trim().toLowerCase() === b.toLowerCase());
+    if (!brandProds.length) return '';
+    return `<div class="box" style="margin-bottom:14px;border:1px solid var(--bd)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="pill" style="font-size:11px;font-weight:700">#${idx + 1}</span>
+          <span style="font-size:16px">🏷️</span>
+          <b style="font-size:15px;color:var(--p)">${esc(b)}</b>
+          <span class="pill" style="font-size:11px">${brandProds.length} Product${brandProds.length === 1 ? '' : 's'}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <label style="flex-direction:row;align-items:center;gap:4px;font-size:11px;margin:0">
+            Sr. No.
+            <input type="number" min="1" max="${orderedBrands.length}" value="${idx + 1}" data-brand="${esc(b)}" onchange="setBrandSerial(this.dataset.brand, this.value)" style="width:54px;padding:3px 6px;text-align:center;font-weight:700" title="Set serial number for ${esc(b)}">
+          </label>
+          ${idx > 0 ? `<button type="button" class="s" data-brand="${esc(b)}" onclick="moveBrandOrder(this.dataset.brand, -1)" title="Move Up">▲</button>` : ''}
+          ${idx < orderedBrands.length - 1 ? `<button type="button" class="s" data-brand="${esc(b)}" onclick="moveBrandOrder(this.dataset.brand, 1)" title="Move Down">▼</button>` : ''}
+          <button type="button" class="s" data-brand="${esc(b)}" onclick="openAddBrandProdModal(this.dataset.brand)" title="Add product to ${esc(b)}">➕ Add Product</button>
+        </div>
+      </div>
+      ${T(['Brand', 'Product', 'Rate ₹', 'Pouches / crate', 'Action'], brandProds.map(p => [
+        `<input list="brandDatalist" value="${esc(p.brand)}" style="width:130px;font-weight:600" onchange="setBrand('${p.id}',this.value)" placeholder="Brand">`,
+        `<input value="${esc(p.name)}" style="width:165px;font-weight:500" onchange="setProdName('${p.id}',this.value)" placeholder="Product name">`,
+        `<input type="number" min="0" step="any" value="${p.rate}" style="width:85px" onchange="setRate('${p.id}',this.value)">`,
+        `<input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)">`,
+        `<div style="display:flex;gap:6px;justify-content:center;white-space:nowrap"><button type="button" class="s" onclick="openEditProdModal('${p.id}')" title="Edit product details">✏️ Edit</button><button type="button" class="s danger" onclick="confirmDeleteProd('${p.id}')" title="Delete product">🗑️ Delete</button></div>`
+      ]), 2)}
+    </div>`;
+  }).join('');
+
   return `<h1>Products & Pricing</h1><p class="sub">Standard rate changes apply to new bills. Finalizing a day freezes that day's rates. You can also set custom milk rates for specific retailers below.</p>` +
-    T(['Brand', 'Product', 'Rate ₹', 'Pouches / crate', 'Action'], prods.map(p => [
-      `<input list="brandDatalist" value="${esc(p.brand)}" style="width:130px;font-weight:600" onchange="setBrand('${p.id}',this.value)" placeholder="Brand">`,
-      `<input value="${esc(p.name)}" style="width:165px;font-weight:500" onchange="setProdName('${p.id}',this.value)" placeholder="Product name">`,
-      `<input type="number" min="0" step="any" value="${p.rate}" style="width:85px" onchange="setRate('${p.id}',this.value)">`,
-      `<input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)">`,
-      `<div style="display:flex;gap:6px;justify-content:center;white-space:nowrap"><button type="button" class="s" onclick="openEditProdModal('${p.id}')" title="Edit product details">✏️ Edit</button><button type="button" class="s danger" onclick="confirmDeleteProd('${p.id}')" title="Delete product">🗑️ Delete</button></div>`
-    ]), 2) +
+    (brandSections || `<div class="box">No active products yet.</div>`) +
     `<datalist id="brandDatalist">
       ${brandsList.map(b => `<option value="${esc(b)}"></option>`).join('')}
     </datalist>` +
+    `<div class="box" style="margin-top:14px;border:1px solid var(--bd)">
+      <b>🏷️ Add Brand (नवीन ब्रँड जोडा)</b>
+      <div class="bar" style="margin-top:8px;margin-bottom:0">
+        <label>Brand Name (ब्रँडचे नाव)
+          <input id="newProdBrand" placeholder="उदा. Katraj, Mother Dairy..." style="width:220px;font-weight:600">
+        </label>
+        <button class="p" onclick="addProdBrand()">Add Brand</button>
+      </div>
+    </div>` +
     `<div class="box" style="margin-top:14px;border:1px solid var(--bd)">
       <b>➕ Add Product (नवीन उत्पादन / ब्रँड जोडा)</b>
       <div class="bar" style="margin-top:8px">
@@ -2803,6 +2879,7 @@ function setRate(id, v) {
   if (!p) return;
   log('Rate changed', `${p.brand} ${p.name}: ₹${p.rate} → ₹${n}`);
   p.rate = n;
+  if (S.snap) Object.keys(S.snap).forEach(dt => { if (S.snap[dt]) S.snap[dt][p.id] = n; });
   save();
   toast('Rate updated');
 }
@@ -2868,6 +2945,7 @@ function saveEditProdModal(id) {
   p.mr = mr || n;
   p.rate = rt;
   p.cap = cap;
+  if (S.snap) Object.keys(S.snap).forEach(dt => { if (S.snap[dt]) S.snap[dt][p.id] = rt; });
   ensureRegBrand(b);
   if ((oldB || '').toLowerCase() !== b.toLowerCase()) cleanupEmptyRegBrand(oldB);
   log('Product edited', `${oldDesc} → ${b} ${n} (₹${rt}, ${cap}/cr)`);
@@ -2921,6 +2999,46 @@ function executeDeleteProd(id) {
   toast(`🗑️ Product "${p.brand} ${p.name}" deleted (previous records preserved)`);
 }
 
+function setBrandSerial(brand, newPos) {
+  const brands = syncRegBrandsFromProds();
+  const curIdx = brands.findIndex(x => x.toLowerCase() === (brand || '').trim().toLowerCase());
+  if (curIdx === -1) return;
+  const num = parseInt(newPos, 10);
+  if (isNaN(num)) { go(); return; }
+  const targetIdx = Math.max(0, Math.min(brands.length - 1, num - 1));
+  if (targetIdx === curIdx) { go(); return; }
+  const [moved] = brands.splice(curIdx, 1);
+  brands.splice(targetIdx, 0, moved);
+  S.regBrands = brands;
+  log('Brand order changed', `${moved} moved to serial #${targetIdx + 1}`);
+  save();
+  go();
+  toast(`✅ ${moved} moved to Serial #${targetIdx + 1}`);
+}
+
+function moveBrandOrder(brand, dir) {
+  const brands = syncRegBrandsFromProds();
+  const curIdx = brands.findIndex(x => x.toLowerCase() === (brand || '').trim().toLowerCase());
+  if (curIdx === -1) return;
+  setBrandSerial(brand, curIdx + 1 + dir);
+}
+
+function addProdBrand() {
+  const b = ($('#newProdBrand').value || '').trim();
+  if (!b) return toast('कृपया ब्रँडचे नाव प्रविष्ट करा / Please enter brand name');
+  const existsInProds = activeProds().some(p => (p.brand || '').trim().toLowerCase() === b.toLowerCase());
+  const existsInReg = Array.isArray(S.regBrands) && S.regBrands.some(x => (x || '').trim().toLowerCase() === b.toLowerCase());
+  if (existsInProds && existsInReg) return toast(`Brand "${b}" already exists`);
+  if (!existsInProds) {
+    getBrandProducts(b, true);
+  }
+  ensureRegBrand(b);
+  log('Brand added', `${b} added to Products & Daily Register`);
+  save();
+  go();
+  toast(`✅ Brand "${b}" added to Products & Daily Register!`);
+}
+
 function addProd() {
   const b = ($('#pb').value || '').trim();
   const n = $('#pnm').value.trim();
@@ -2947,25 +3065,64 @@ function addProd() {
   toast(`✅ Product "${b} ${n}" added successfully!`);
 }
 
+function updatePayDueHint() {
+  const hint = $('#payDueHint');
+  const yr = $('#yr'), yd = $('#yd'), ya = $('#ya');
+  if (!hint || !yr) return;
+  const rid = yr.value;
+  const dVal = (yd && yd.value) ? yd.value : D;
+  const prev = coR(rid, addD(dVal, -1));
+  const tod = billed(rid, dVal);
+  const tot = prev + tod;
+  const paidDay = paid(rid, dVal);
+  const curBal = tot - paidDay;
+  const typed = ya && ya.value !== '' ? Math.max(0, +ya.value || 0) : 0;
+  const nextBal = curBal - typed;
+  hint.innerHTML = `Prev. Outstanding: <b>${inr(prev)}</b> + Bill (${fd(dVal)}): <b>${inr(tod)}</b> = Total: <b>${inr(tot)}</b> · Paid (${fd(dVal)}): <b>${inr(paidDay)}</b> · ${typed > 0 ? `Remaining → Next Day: <b style="color:${nextBal > 0 ? 'var(--rd)' : 'var(--g)'}">${inr(nextBal)}</b>` : `Due: <b style="color:${curBal > 0 ? 'var(--rd)' : 'var(--g)'}">${inr(curBal)}</b>`}`;
+}
+
 function pPay() {
   const pd = S.pay.filter(x => x.date == D && !x.void), cash = pd.filter(x => x.m == 'Cash').reduce((a, x) => a + x.amt, 0), all = pd.reduce((a, x) => a + x.amt, 0);
+  const prevD = addD(D, -1);
+  const totOut = S.ret.reduce((a, r) => a + Math.max(0, coR(r.id, D)), 0);
+  const totAdv = S.ret.reduce((a, r) => a + Math.max(0, -coR(r.id, D)), 0);
+  const statusRows = S.ret.map(r => {
+    const prev = coR(r.id, prevD);
+    const tod = billed(r.id, D);
+    const tot = prev + tod;
+    const pdDay = paid(r.id, D);
+    const rem = tot - pdDay;
+    let st = '<span class="pill">Settled</span>';
+    if (rem < 0) st = `<span class="pill a">Advance ${inr(-rem)}</span>`;
+    else if (rem > 0 && pdDay > 0) st = '<span class="pill a">Partial</span>';
+    else if (rem > 0) st = '<span class="pill r">Outstanding</span>';
+    else if (tot > 0) st = '<span class="pill">Paid</span>';
+    return { r, prev, tod, tot, pdDay, rem, st };
+  }).filter(x => x.tot !== 0 || x.pdDay !== 0 || x.rem !== 0);
+  const visiblePays = S.pay.filter(x => x.date <= D).slice().sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id);
+  setTimeout(updatePayDueHint, 0);
   return `<h1>Payments & Collections</h1>
 <div class="bar" style="margin-bottom:12px">
   <label style="cursor:pointer">Date<input type="date" value="${D}" style="cursor:pointer" onclick="try{this.showPicker()}catch(e){}" onchange="setMasterDate(this.value)"></label>
   ${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}
+  ${D !== TODAY ? `<span class="pill a">Viewing till ${fd(D)}</span>` : ''}
 </div>
-<div class="cards"><div class="card"><b>${inr(cash)}</b><span>Cash on ${fd(D)}</span></div><div class="card"><b>${inr(all - cash)}</b><span>Online on ${fd(D)}</span></div><div class="card"><b>${inr(S.ret.reduce((a, r) => a + Math.max(0, outst(r.id)), 0))}</b><span>Total outstanding</span></div><div class="card"><b>${inr(S.ret.reduce((a, r) => a + Math.max(0, -outst(r.id)), 0))}</b><span>Advance credits</span></div></div>
-<div class="box"><b>Record payment</b><div class="bar" style="margin-top:6px"><label>Date<input type="date" id="yd" value="${D}"></label><label>Retailer<select id="yr">${S.ret.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label><label>Amount ₹<input id="ya" type="number" style="width:100px"></label><label>Method<select id="ym">${S.cfg.pm.split(',').map(m => `<option>${m.trim()}</option>`).join('')}</select></label><label>Reference<input id="yf" style="width:110px"></label><label>Apply to<select id="yl"><option>Account</option><option>Invoice ${D}</option></select></label><button class="p" onclick="recPay()">Record</button></div></div>` + T(['Receipt', 'Date', 'Retailer', 'Amount', 'Method', 'Ref', 'Applied to', ''], S.pay.map(x => [`RC-${x.id}`, fd(x.date), esc(RT(x.r).name), inr(x.amt), x.m, esc(x.ref), x.al, x.void ? '<span class="pill r">voided</span>' : `<button class="s" onclick="showRc(${x.id})">Receipt</button> <button class="s" onclick="voidPay(${x.id})">Void</button>`]).reverse(), 2);
+<div class="cards"><div class="card"><b>${inr(cash)}</b><span>Cash on ${fd(D)}</span></div><div class="card"><b>${inr(all - cash)}</b><span>Online on ${fd(D)}</span></div><div class="card"><b>${inr(totOut)}</b><span>Total outstanding (till ${fd(D)})</span></div><div class="card"><b>${inr(totAdv)}</b><span>Advance credits (till ${fd(D)})</span></div></div>
+<div class="box"><b>Record payment</b><div class="bar" style="margin-top:6px"><label>Date<input type="date" id="yd" value="${D}" onchange="updatePayDueHint()"></label><label>Retailer<select id="yr" onchange="updatePayDueHint()">${S.ret.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label><label>Amount ₹<input id="ya" type="number" min="0" step="any" style="width:100px" oninput="updatePayDueHint()"></label><label>Method<select id="ym">${S.cfg.pm.split(',').map(m => `<option>${m.trim()}</option>`).join('')}</select></label><label>Reference<input id="yf" style="width:110px"></label><label>Apply to<select id="yl"><option>Account</option><option>Invoice ${D}</option></select></label><button class="p" onclick="recPay()">Record</button></div><div id="payDueHint" style="margin-top:6px;font-size:12px;color:var(--mu)"></div></div>
+<div class="box" style="margin-bottom:14px"><b>Retailer Bills & Carry-Forward Outstanding (${fd(D)})</b><div style="margin-top:8px">${T(['Retailer', 'Prev. Outstanding', "Today's Bill", 'Total', `Paid (${fd(D)})`, 'Next Day Outstanding', 'Status'], statusRows.map(x => [esc(x.r.name), inr(x.prev), inr(x.tod), `<b>${inr(x.tot)}</b>`, inr(x.pdDay), `<b style="color:${x.rem > 0 ? 'var(--rd)' : 'var(--g)'}">${inr(x.rem)}</b>`, x.st]), 1)}</div></div>` + T(['Receipt', 'Date', 'Retailer', 'Amount', 'Method', 'Ref', 'Applied to', ''], visiblePays.map(x => [`RC-${x.id}`, fd(x.date), esc(RT(x.r).name), inr(x.amt), x.m, esc(x.ref), x.al, x.void ? '<span class="pill r">voided</span>' : `<button class="s" onclick="showRc(${x.id})">Receipt</button> <button class="s" onclick="voidPay(${x.id})">Void</button>`]), 2);
 }
 
 function recPay() {
-  const a = Math.floor(+$('#ya').value);
+  const a = Math.round((+$('#ya').value) * 100) / 100;
   if (!(a > 0)) return toast('Enter a valid amount');
-  S.pay.push({ id: S.seq++, date: $('#yd').value, r: $('#yr').value, amt: a, m: $('#ym').value, ref: $('#yf').value, al: $('#yl').value, void: 0 });
-  log('Payment recorded', `${RT($('#yr').value).name} ${inr(a)} ${$('#ym').value}`);
+  const dVal = $('#yd').value || D;
+  const rId = $('#yr').value;
+  S.pay.push({ id: S.seq++, date: dVal, r: rId, amt: a, m: $('#ym').value, ref: $('#yf').value, al: $('#yl').value, void: 0 });
+  const rem = Math.round(coR(rId, dVal));
+  log('Payment recorded', `${RT(rId).name} ${inr(a)} ${$('#ym').value}`);
   save();
   go();
-  toast('Payment recorded · updated monthly ledger');
+  toast(rem > 0 ? `Partial payment recorded · ${inr(rem)} carried to next day bill` : 'Payment recorded · updated monthly ledger');
 }
 
 function voidPay(id) {
@@ -3820,17 +3977,32 @@ function filterBills(q) {
 
 function pBill() {
   BD = D;
+  const prevBD = addD(BD, -1);
   setTimeout(() => {
     if (page !== 'bill') return;
     S.ret.forEach(r => drawBill(document.getElementById('bc_' + r.id), r.id, BD));
     if (billQ) filterBills(billQ);
   }, 0);
-  const cards = S.ret.map(r => `
+  const cards = S.ret.map(r => {
+    const pr = coR(r.id, prevBD);
+    const tod = billed(r.id, BD);
+    const totBill = pr + tod;
+    const pdDay = paid(r.id, BD);
+    const balDue = totBill - pdDay;
+    return `
     <div class="bill-card" data-bill-name="${esc((r.name + ' ' + (r.route || '') + ' ' + r.id).toLowerCase())}">
+      <div style="width:100%;max-width:580px;display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:space-between;padding:8px 10px;background:var(--sf);border:1px solid var(--bd);border-radius:6px;font-size:12px">
+        <span>Prev. Outstanding: <b>${inr(pr)}</b></span>
+        <span>Today's Bill: <b>${inr(tod)}</b></span>
+        <span>Total: <b>${inr(totBill)}</b></span>
+        <span>Paid (${fd(BD)}): <b>${inr(pdDay)}</b></span>
+        <span>Balance Due: <b style="color:${balDue > 0 ? 'var(--rd)' : 'var(--g)'}">${inr(balDue)}</b></span>
+      </div>
       <canvas id="bc_${esc(r.id)}" style="display:block;width:100%;max-width:580px;height:auto;border:1px solid var(--bd);border-radius:4px"></canvas>
       <button class="p" style="width:100%;background:#25D366;border-color:#20ba5a;color:#fff;font-weight:700;padding:10px 14px" data-rid="${esc(r.id)}" onclick="sendWhatsAppBill(this.dataset.rid,'${BD}')">💬 Send Bill on WhatsApp</button>
-    </div>`).join('');
-  return `<h1>Daily Bills</h1><div class="bar"><label>Date<input type="date" value="${BD}" onchange="setMasterDate(this.value)"></label>${BD !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}<label>Search<input type="search" id="billSearch" value="${esc(billQ)}" placeholder="Search retailer..." oninput="filterBills(this.value)" style="min-width:200px"></label></div><div class="bills-grid" id="billsGrid">${cards}</div><div id="billsEmpty" class="note" style="display:${S.ret.length ? 'none' : 'block'};padding:18px 0">No bills found.</div>`;
+    </div>`;
+  }).join('');
+  return `<h1>Daily Bills</h1><div class="bar"><label>Date<input type="date" value="${BD}" onchange="setMasterDate(this.value)"></label>${BD !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button><span class="pill a">Viewing till ${fd(BD)}</span>` : ''}<label>Search<input type="search" id="billSearch" value="${esc(billQ)}" placeholder="Search retailer..." oninput="filterBills(this.value)" style="min-width:200px"></label></div><div class="bills-grid" id="billsGrid">${cards}</div><div id="billsEmpty" class="note" style="display:${S.ret.length ? 'none' : 'block'};padding:18px 0">No bills found.</div>`;
 }
 
 // Translations
