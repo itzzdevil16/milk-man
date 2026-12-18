@@ -212,6 +212,18 @@
     },
 
     // --- Synchronization & Migration ---
+    async getSyncState(sinceVersion = null) {
+      const qs = sinceVersion !== null && sinceVersion !== undefined ? `?since_version=${encodeURIComponent(sinceVersion)}` : '';
+      return this.request(`/api/sync/state${qs}`);
+    },
+
+    async saveSyncState(erpState, baseVersion = null) {
+      return this.request('/api/sync/state', {
+        method: 'POST',
+        body: JSON.stringify({ state: erpState, base_version: baseVersion })
+      });
+    },
+
     async syncAll(erpState) {
       return this.request('/api/sync', {
         method: 'POST',

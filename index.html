@@ -748,12 +748,28 @@ function seed() {
     orders: o,
     pay,
     retRates: {},
+    billEdits: {},
     regBrands: ['Gokul', 'Chitale', 'Amul', 'Shivanand'],
     audit: [],
     seq: id + 50,
     cfg: { hi: 25, days: 5, dep: 0, mr: 0, cut: '16:00', biz: 'निखिल दुध डेअरी (Nikhil Milk Dairy Pune)', pre: 'INV', pm: 'Cash,UPI,Bank Transfer,Cheque,Other', auto15: 1, lastAuto15: '', lastAutoType: '', autoHistory: [], auth: { enabled: 1, user: 'admin', pass: '1234' } }
   };
 }
+
+const SYNC_VER_KEY = 'milkerp_sync_ver';
+const SYNC_DIRTY_KEY = 'milkerp_sync_dirty';
+let hadLocalData = false;
+try { hadLocalData = !!localStorage.getItem(KEY); } catch (e) {}
+let syncVersion = 0;
+let hasPendingSync = false;
+try {
+  syncVersion = parseInt(localStorage.getItem(SYNC_VER_KEY) || '0', 10) || 0;
+  hasPendingSync = localStorage.getItem(SYNC_DIRTY_KEY) === '1';
+} catch (e) {}
+let syncInFlight = false;
+let syncQueued = false;
+let pullInFlight = false;
+let pgDbConnected = false;
 
 function load() {
   try {
@@ -765,24 +781,44 @@ function load() {
 function save() {
   try {
     localStorage.setItem(KEY, JSON.stringify(S));
+    hasPendingSync = true;
+    localStorage.setItem(SYNC_DIRTY_KEY, '1');
     syncToPostgres();
   } catch (e) {}
 }
 
 async function syncToPostgres() {
   if (typeof ApiClient === 'undefined') return;
+  if (syncInFlight) {
+    syncQueued = true;
+    return;
+  }
+  syncInFlight = true;
   try {
-    const res = await ApiClient.syncAll(S);
-    if (res.ok) {
-      pgStatus = 'connected';
-      updatePgBadge('🟢 PostgreSQL Synced', true);
-    } else {
-      pgStatus = 'offline';
-      updatePgBadge('🟠 PostgreSQL Offline', false);
-    }
+    do {
+      syncQueued = false;
+      const res = await ApiClient.saveSyncState(S, syncVersion);
+      if (res.ok && res.data && res.data.ok) {
+        pgStatus = 'connected';
+        pgDbConnected = res.data.storage === 'postgresql+file';
+        syncVersion = res.data.version || syncVersion;
+        try { localStorage.setItem(SYNC_VER_KEY, String(syncVersion)); } catch (e) {}
+        if (!syncQueued) {
+          hasPendingSync = false;
+          try { localStorage.removeItem(SYNC_DIRTY_KEY); } catch (e) {}
+        }
+        updatePgBadge(pgDbConnected ? '🟢 PostgreSQL Synced' : '🟢 Multi-Device Synced', true);
+      } else {
+        pgStatus = 'offline';
+        updatePgBadge('🟠 Sync Offline', false);
+        break;
+      }
+    } while (syncQueued);
   } catch (e) {
     pgStatus = 'offline';
-    updatePgBadge('🟠 PostgreSQL Offline', false);
+    updatePgBadge('🟠 Sync Offline', false);
+  } finally {
+    syncInFlight = false;
   }
 }
 
@@ -798,74 +834,76 @@ async function checkPG() {
   if (typeof ApiClient === 'undefined') return;
   try {
     const res = await ApiClient.checkHealth();
-    if (res.ok) {
+    if (res.ok && res.data && res.data.status === 'connected') {
       pgStatus = 'connected';
+      pgDbConnected = true;
       updatePgBadge('🟢 PostgreSQL Connected', true);
+    } else if (res.ok) {
+      pgDbConnected = false;
+      if (pgStatus === 'connected') {
+        updatePgBadge('🟢 Multi-Device Synced', true);
+      }
     } else {
       pgStatus = 'offline';
-      updatePgBadge('🟠 PostgreSQL Offline', false);
+      pgDbConnected = false;
+      updatePgBadge('🟠 Sync Offline', false);
     }
   } catch (e) {
     pgStatus = 'offline';
-    updatePgBadge('🟠 PostgreSQL Offline', false);
+    pgDbConnected = false;
+    updatePgBadge('🟠 Sync Offline', false);
   }
 }
 setInterval(checkPG, 15000);
 
-async function hydrateFromPostgres() {
-  if (typeof ApiClient === 'undefined') return;
+async function hydrateFromPostgres(forceApply = false) {
+  if (typeof ApiClient === 'undefined' || pullInFlight) return;
+  pullInFlight = true;
   try {
-    const health = await ApiClient.checkHealth();
-    if (!health.ok) return;
-
-    const [prodsRes, retsRes, setRes] = await Promise.all([
-      ApiClient.getProducts(),
-      ApiClient.getRetailers(),
-      ApiClient.getSettings()
-    ]);
-
-    let updated = false;
-    if (prodsRes.ok && prodsRes.data && prodsRes.data.length > 0) {
-      S.prod = prodsRes.data.map(p => ({
-        id: p.id,
-        brand: p.brand,
-        name: p.name,
-        mr: p.name_mr || p.name,
-        cap: p.pouches_per_crate,
-        rate: parseFloat(p.rate),
-        isActive: p.is_active !== false
-      }));
-      syncRegBrandsFromProds();
-      updated = true;
-    }
-    if (retsRes.ok && retsRes.data && retsRes.data.length > 0) {
-      S.ret = retsRes.data.map(r => ({
-        id: r.id,
-        name: r.name,
-        route: r.route,
-        mob: r.phone || '',
-        prevOut: parseFloat(r.opening_balance || 0),
-        open: r.initial_crates || { Gokul: 10, Chitale: 8, Amul: 4, Shivanand: 2 }
-      }));
-      updated = true;
-    }
-    if (setRes.ok && setRes.data) {
-      const cfg = setRes.data;
-      S.cfg.biz = cfg.distributor_name || S.cfg.biz;
-      if (cfg.cut_off_time) S.cfg.cut = String(cfg.cut_off_time).slice(0, 5);
-      if (cfg.crate_alert_high) S.cfg.hi = cfg.crate_alert_high;
-      if (cfg.days_alert_no_return) S.cfg.days = cfg.days_alert_no_return;
-      updated = true;
+    if (hasPendingSync) {
+      await syncToPostgres();
+      if (hasPendingSync) return;
     }
 
-    if (updated) {
-      try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {}
-      if (typeof go === 'function') go();
-    } else {
-      await ApiClient.migrateLocalStorage(S, false);
+    const since = forceApply ? null : (syncVersion > 0 ? syncVersion : null);
+    const res = await ApiClient.getSyncState(since);
+    if (!res.ok || !res.data) return;
+
+    pgStatus = 'connected';
+    updatePgBadge(pgDbConnected ? '🟢 PostgreSQL Live' : '🟢 Multi-Device Synced', true);
+
+    if (res.data.has_state) {
+      if (res.data.changed && res.data.state) {
+        if (!forceApply) {
+          const ae = document.activeElement;
+          const dlg = $('#dlg');
+          if ((dlg && dlg.open) || (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) {
+            return;
+          }
+        }
+        S = res.data.state;
+        fix();
+        syncVersion = res.data.version || 0;
+        hasPendingSync = false;
+        hadLocalData = true;
+        try {
+          localStorage.setItem(SYNC_VER_KEY, String(syncVersion));
+          localStorage.setItem(KEY, JSON.stringify(S));
+          localStorage.removeItem(SYNC_DIRTY_KEY);
+        } catch (e) {}
+        if (typeof go === 'function') go();
+      } else if (res.data.version) {
+        syncVersion = res.data.version;
+        try { localStorage.setItem(SYNC_VER_KEY, String(syncVersion)); } catch (e) {}
+      }
+    } else if (hadLocalData || hasPendingSync) {
+      hasPendingSync = true;
+      await syncToPostgres();
     }
-  } catch(err) {
-    console.warn('PostgreSQL hydration fallback:', err);
+  } catch (err) {
+    console.warn('Multi-device sync fallback:', err);
+  } finally {
+    pullInFlight = false;
   }
 }
 
@@ -873,11 +911,28 @@ S = load() || seed();
 fix();
 if (S && S.cfg && S.cfg.auth && !localStorage.getItem('milk_auth_initialized')) {
   S.cfg.auth.enabled = 1;
-  localStorage.setItem('milk_auth_initialized', '1');
-  save();
+  try {
+    localStorage.setItem('milk_auth_initialized', '1');
+    localStorage.setItem(KEY, JSON.stringify(S));
+  } catch (e) {}
 }
 checkPG();
-hydrateFromPostgres();
+hydrateFromPostgres(true);
+
+setInterval(() => {
+  if (hasPendingSync) syncToPostgres();
+  else hydrateFromPostgres(false);
+}, 3000);
+window.addEventListener('focus', () => {
+  if (hasPendingSync) syncToPostgres();
+  else hydrateFromPostgres(false);
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    if (hasPendingSync) syncToPostgres();
+    else hydrateFromPostgres(false);
+  }
+});
 
 const log = (a, d, why) => { S.audit.unshift({ t: new Date().toLocaleString('en-IN'), a, d, why: why || '' }); };
 const toast = m => {
@@ -962,7 +1017,7 @@ const rate = (p, d, r) => {
   if (prodObj && prodObj.rate != null) return prodObj.rate;
   if (p && p.rate != null) return p.rate;
   return 0;
-}, line = (r, d) => S.prod.map(p => ({ p, q: ((S.orders[d] || {})[r] || {})[p.id] || 0, rt: rate(p, d, r) })).filter(x => x.q), billed = (r, d) => line(r, d).reduce((a, x) => a + x.q * x.rt, 0), paid = (r, d) => S.pay.filter(x => x.r == r && !x.void && (!d || x.date == d)).reduce((a, x) => a + x.amt, 0), allb = r => Object.keys(S.orders).reduce((a, d) => a + billed(r, d), 0), outst = r => (RT(r).prevOut || 0) + allb(r) - paid(r), fb = n => n < 0 ? '<span class="pill a">Advance ' + inr(-n) + '</span>' : inr(n), fin = () => S.fin[D] || 'Open', regPill = () => `<span class="pill ${fin() == 'Finalized' ? 'r' : ''}">Register: ${fin()}</span>`, pn = id => { const p = S.prod.find(x => x.id == id); return p ? p.brand + ' ' + p.name : id; }, held = r => balTot(r, TODAY, 1), inv = (r, d) => S.cfg.pre + '-' + d.replace(/-/g, '') + '-' + r;
+}, line = (r, d) => getOrderedProds().map(p => ({ p, q: ((S.orders[d] || {})[r] || {})[p.id] || 0, rt: rate(p, d, r) })).filter(x => x.q), billed = (r, d) => line(r, d).reduce((a, x) => a + x.q * x.rt, 0), paid = (r, d) => S.pay.filter(x => x.r == r && !x.void && (!d || x.date == d)).reduce((a, x) => a + x.amt, 0), allb = r => Object.keys(S.orders).reduce((a, d) => a + billed(r, d), 0), outst = r => (RT(r).prevOut || 0) + allb(r) - paid(r), fb = n => n < 0 ? '<span class="pill a">Advance ' + inr(-n) + '</span>' : inr(n), fin = () => S.fin[D] || 'Open', regPill = () => `<span class="pill ${fin() == 'Finalized' ? 'r' : ''}">Register: ${fin()}</span>`, pn = id => { const p = S.prod.find(x => x.id == id); return p ? p.brand + ' ' + p.name : id; }, held = r => balTot(r, TODAY, 1), inv = (r, d) => S.cfg.pre + '-' + d.replace(/-/g, '') + '-' + r;
 
 function rows() {
   const m = {}, out = [];
@@ -1040,6 +1095,7 @@ async function handleLoginSubmit(e) {
     isLoggedIn = true;
     loginErrorMsg = '';
     try { sessionStorage.setItem('milk_logged_in', '1'); } catch(err) {}
+    await hydrateFromPostgres(true);
     toast('✅ लॉगिन यशस्वी! / Login Successful!');
     go();
   } else {
@@ -1193,7 +1249,7 @@ function go() {
     ${logoutBtn}
   </div>`;
 
-  $('#nav').innerHTML = logoHtml + quickTools + '<div style="padding:0 4px 8px"><span id="pgBadge" class="pill ' + (pgStatus == 'connected' ? '' : 'a') + '">' + (pgStatus == 'connected' ? '🟢 PostgreSQL Live' : '💾 Local Storage') + '</span></div>' + dateBadge + PAGES.map((p, i) => {
+  $('#nav').innerHTML = logoHtml + quickTools + '<div style="padding:0 4px 8px"><span id="pgBadge" class="pill ' + (pgStatus == 'connected' ? '' : 'a') + '">' + (pgStatus == 'connected' ? (pgDbConnected ? '🟢 PostgreSQL Live' : '🟢 Multi-Device Synced') : '💾 Local Storage') + '</span></div>' + dateBadge + PAGES.map((p, i) => {
     return `<a class="${KEYS[i] == page ? 'on' : ''}" onclick="nav('${KEYS[i]}')">${i + 1}. ${S.cfg.mr ? MR[i] : p}</a>`;
   }).join('');
   const f = { dash: pDash, reg: pReg, req: pReq, ret: pRet, prod: pProd, bill: pBill, pay: pPay, crate: pCrate, rep: pRep, set: pSet, mon: pMon }[page] || pDash;
@@ -1215,7 +1271,7 @@ function pDash() {
   const activeProducts = [];
   const bagRetailerNames = new Set();
 
-  S.prod.forEach(p => {
+  getOrderedProds().forEach(p => {
     let qCrate = 0, qBag = 0;
     S.ret.forEach(r => {
       const q = ((S.orders[D] || {})[r.id] || {})[p.id] || 0;
@@ -1763,6 +1819,35 @@ function getRegBrandGroups() {
 
 function getRegProds() {
   return getRegBrandGroups().flatMap(g => g.cols.map(c => c.p));
+}
+
+function getOrderedProds(list = S.prod) {
+  const prods = Array.isArray(list) ? list : [];
+  const brands = syncRegBrandsFromProds();
+  const seenBrands = new Set();
+  const ordered = [];
+  brands.forEach(b => {
+    const bKey = (b || '').trim().toLowerCase();
+    if (!bKey || seenBrands.has(bKey)) return;
+    seenBrands.add(bKey);
+    prods.forEach(p => {
+      if ((p.brand || '').trim().toLowerCase() === bKey) ordered.push(p);
+    });
+  });
+  const extraBrands = [];
+  prods.forEach(p => {
+    const bKey = (p.brand || '').trim().toLowerCase();
+    if (!seenBrands.has(bKey)) {
+      seenBrands.add(bKey);
+      extraBrands.push(bKey);
+    }
+  });
+  extraBrands.forEach(bKey => {
+    prods.forEach(p => {
+      if ((p.brand || '').trim().toLowerCase() === bKey) ordered.push(p);
+    });
+  });
+  return ordered;
 }
 
 function openAddBrandProdModal(brand) {
@@ -2417,6 +2502,7 @@ function fix() {
   S.pay = S.pay || [];
   S.orders = S.orders || {};
   S.retRates = S.retRates || {};
+  S.billEdits = S.billEdits || {};
   (S.prod || []).forEach(p => {
     if (p.isActive === undefined) p.isActive = p.is_active !== false;
   });
@@ -2431,7 +2517,7 @@ const T = (h, r, l = 1) => `<div class="tw"><table><tr>${h.map((x, i) => `<th cl
 function pReq() {
   const bagNames = new Set();
   let totBagPouches = 0;
-  const reqProds = S.prod.filter(p => p.isActive !== false || S.ret.some(r => (ord(r.id, p.id) || 0) > 0));
+  const reqProds = getOrderedProds().filter(p => p.isActive !== false || S.ret.some(r => (ord(r.id, p.id) || 0) > 0));
   const R = reqProds.map(p => {
     let tCrate = 0, tBag = 0, retCount = 0;
     S.ret.forEach(r => {
@@ -2759,7 +2845,7 @@ function openRetailerRatesModal(rId) {
           </tr>
         </thead>
         <tbody>
-          ${activeProds().map(p => {
+          ${getOrderedProds(activeProds()).map(p => {
             const hasCustom = customObj[p.id] != null && customObj[p.id] !== '';
             const val = hasCustom ? customObj[p.id] : '';
             return `
@@ -2793,7 +2879,7 @@ function openRetailerRatesModal(rId) {
 
   window.resetAllRetRates = (rid) => {
     if (!confirm('Reset all custom rates for this retailer back to standard normal rates?')) return;
-    activeProds().forEach(p => {
+    getOrderedProds(activeProds()).forEach(p => {
       const el = $('#ret_rate_' + p.id);
       if (el) {
         el.value = '';
@@ -2812,7 +2898,7 @@ function openRetailerRatesModal(rId) {
         newRates[p.id] = prevCustom[p.id];
       }
     });
-    activeProds().forEach(p => {
+    getOrderedProds(activeProds()).forEach(p => {
       const el = $('#ret_rate_' + p.id);
       if (el && el.value.trim() !== '') {
         const val = Math.max(0, +el.value || 0);
@@ -3144,7 +3230,7 @@ function showRc(id) {
 function pRep() {
   const O = [['req', 'Daily product-wise requirement'], ['ro', 'Retailer-wise orders'], ['sal', 'Sales & invoices'], ['col', 'Collections'], ['out', 'Retailer outstanding'], ['led', 'Account ledgers'], ['cr', 'Retailer crate balances'], ['rec', 'Reconciliation']];
   let h, r, l = 1;
-  const R = S.ret, P = S.prod.filter(p => p.isActive !== false || R.some(r => (ord(r.id, p.id) || 0) > 0)), tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0);
+  const R = S.ret, P = getOrderedProds().filter(p => p.isActive !== false || R.some(r => (ord(r.id, p.id) || 0) > 0)), tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0);
   const tpCrate = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? 0 : (ord(x.id, p.id) || 0)), 0);
   const tpBag = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? (ord(x.id, p.id) || 0) : 0), 0);
   if (RPT == 'req') {
@@ -3619,7 +3705,7 @@ function buildCustomerSheetData(rid, monthStr, maxDay = 0) {
   }
 
   const r = RT(rid);
-  const P = S.prod.filter(p => p.isActive !== false || ds.some(d => (((S.orders[d] || {})[rid] || {})[p.id] || 0) > 0));
+  const P = getOrderedProds().filter(p => p.isActive !== false || ds.some(d => (((S.orders[d] || {})[rid] || {})[p.id] || 0) > 0));
   const nb = P.length + 1;
   const header = ['Date', ...P.map(p => p.brand + ' - ' + p.name), 'Todays Payment', 'Pre. Balance', 'Total Amount', 'Cash Jama', 'Online Jama', 'Total Jama', 'Balance Pending', 'Remarks'];
 
@@ -3786,47 +3872,96 @@ function importExcelFile(input) {
 
 // Traditional Pune yellow-pink bill
 const MN = ['जानेवारी', 'फेब्रुवारी', 'मार्च', 'एप्रिल', 'मे', 'जून', 'जुलै', 'ऑगस्ट', 'सप्टेंबर', 'ऑक्टोबर', 'नोव्हेंबर', 'डिसेंबर'], WD = ['रविवार', 'सोमवार', 'मंगळवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार'], md = s => String(s).replace(/\d/g, x => '०१२३४५६७८९'[x]), nf = n => String(+(+n).toFixed(2));
+const billProdName = p => p ? `${p.brand} (${p.name})` : '';
+
+function buildAutoBillData(rid, d) {
+  const r = RT(rid);
+  const dd = new Date(d + 'T00:00:00');
+  const o = (S.orders[d] || {})[rid] || {};
+  const L = getOrderedProds().filter(p => o[p.id] != null);
+  const items = L.map(p => {
+    const q = +o[p.id] || 0;
+    const rt = rate(p, d, rid);
+    const amt = +(q * rt).toFixed(1);
+    return { pid: p.id, name: billProdName(p), qty: q, ret: 0, net: q, rate: rt, amt };
+  });
+  const todayAmt = items.reduce((a, x) => a + (+x.amt || 0), 0);
+  const xTot = dayTot(rid, d);
+  const pc = xTot.o, ic = xTot.iss, rc = xTot.rt;
+  const pp = S.pay.filter(z => z.r == rid && !z.void && z.date == d);
+  const ca = pp.filter(z => z.m == 'Cash').reduce((a, z) => a + z.amt, 0);
+  const on = pp.reduce((a, z) => a + z.amt, 0) - ca;
+  const pr = coR(rid, addD(d, -1));
+  const totDue = pr + todayAmt;
+  const closeDue = totDue - ca - on;
+  return {
+    biz: S.cfg.biz || 'निखिल दुध डेअरी (Nikhil Milk Dairy Pune)',
+    customerName: r ? r.name : rid,
+    dateStr: md(dd.getDate()) + ' ' + MN[dd.getMonth()] + ' ' + md(dd.getFullYear()),
+    dayStr: WD[dd.getDay()],
+    items,
+    todayAmt,
+    pc, ic, tc: pc + ic, rc, bc: pc + ic - rc,
+    pr, totDue, ca, on, closeDue
+  };
+}
+
+function getBillData(rid, d) {
+  const auto = buildAutoBillData(rid, d);
+  const ed = (S.billEdits && S.billEdits[d] && S.billEdits[d][rid]) ? S.billEdits[d][rid] : null;
+  if (!ed) return { ...auto, isEdited: false };
+  return {
+    ...auto,
+    ...ed,
+    items: Array.isArray(ed.items) ? ed.items.map(x => ({ ...x })) : auto.items,
+    isEdited: true
+  };
+}
 
 function drawBill(c, rid, d) {
   if (!c) return;
   const r = RT(rid);
   if (!r) return;
-  const o = (S.orders[d] || {})[rid] || {}, L = S.prod.filter(p => o[p.id] != null), N = Math.max(L.length, 12), rh = 26, W = 640, x0 = 30, cw = [210, 95, 90, 95, 90], H = 30 + 34 + 26 + 28 + rh * (N + 2) + 12 + rh * 6 + 30, g = c.getContext('2d'), F = '"Noto Sans Devanagari",Mangal,"Nirmala UI","Segoe UI",sans-serif';
+  const bd = getBillData(rid, d);
+  const L = bd.items || [], N = Math.max(L.length, 12), rh = 26, W = 640, x0 = 30, cw = [210, 95, 90, 95, 90], H = 30 + 34 + 26 + 28 + rh * (N + 2) + 12 + rh * 6 + 30, g = c.getContext('2d'), F = '"Noto Sans Devanagari",Mangal,"Nirmala UI","Segoe UI",sans-serif';
   c.width = W * 2; c.height = H * 2; g.scale(2, 2);
-  const t = (s, x, y, b, a, sz) => { g.font = (b ? 'bold ' : '') + (sz || 15) + 'px ' + F; g.fillStyle = '#000'; g.textAlign = a || 'left'; g.textBaseline = 'middle'; g.fillText(s, x, y); };
+  const t = (s, x, y, b, a, sz, maxW) => { g.font = (b ? 'bold ' : '') + (sz || 15) + 'px ' + F; g.fillStyle = '#000'; g.textAlign = a || 'left'; g.textBaseline = 'middle'; if (maxW) g.fillText(s, x, y, maxW); else g.fillText(s, x, y); };
   const bx = (x, y, w, h, f) => { if (f) { g.fillStyle = f; g.fillRect(x, y, w, h); } g.strokeStyle = '#000'; g.lineWidth = 1; g.strokeRect(x + .5, y + .5, w, h); };
   g.fillStyle = '#ffe600'; g.fillRect(0, 0, W, H);
   g.fillStyle = '#fff'; g.fillRect(14, 14, W - 28, H - 28);
   const tw = 580; let y = 30;
-  bx(x0, y, tw, 34); t(S.cfg.biz, W / 2, y + 17, 1, 'center', 20); y += 34;
-  bx(x0, y, tw, 26, '#ff7ab8'); t(r.name, W / 2, y + 13, 1, 'center', 16); y += 26;
-  const dd = new Date(d + 'T00:00:00'); bx(x0, y, tw / 2, 28); bx(x0 + tw / 2, y, tw / 2, 28);
-  t(md(dd.getDate()) + ' ' + MN[dd.getMonth()] + ' ' + md(dd.getFullYear()), x0 + tw / 4, y + 14, 0, 'center');
-  t(WD[dd.getDay()], x0 + 3 * tw / 4, y + 14, 0, 'center'); y += 28;
+  bx(x0, y, tw, 34); t(bd.biz, W / 2, y + 17, 1, 'center', 20, tw - 16); y += 34;
+  bx(x0, y, tw, 26, '#ff7ab8'); t(bd.customerName, W / 2, y + 13, 1, 'center', 16, tw - 16); y += 26;
+  bx(x0, y, tw / 2, 28); bx(x0 + tw / 2, y, tw / 2, 28);
+  t(bd.dateStr, x0 + tw / 4, y + 14, 0, 'center');
+  t(bd.dayStr, x0 + 3 * tw / 4, y + 14, 0, 'center'); y += 28;
   const cx = [0, ...cw.map((w, i) => cw.slice(0, i + 1).reduce((a, b) => a + b, 0))];
   ['दुधाचे नाव', 'दुधाचे प्रमाण', 'रिटर्न दूध', 'एकूण दूध', 'रक्कम'].forEach((s, i) => { bx(x0 + cx[i], y, cw[i], rh); t(s, x0 + cx[i] + cw[i] / 2, y + rh / 2, 1, 'center', 14); }); y += rh;
-  let tot = 0;
   for (let i = 0; i < N; i++) {
-    const p = L[i], q = p ? o[p.id] : 0, a = p ? q * rate(p, d, rid) : 0;
-    tot += a;
-    [p ? (p.mr || p.brand + ' ' + p.name) : '', p ? nf(q) : '', '', p ? nf(q) : '', p ? nf(+a.toFixed(1)) : ''].forEach((s, k) => {
+    const it = L[i];
+    const hasRow = !!it && ((it.name || '').trim() !== '' || (it.qty !== '' && it.qty != null) || (it.net !== '' && it.net != null) || (it.amt !== '' && it.amt != null));
+    const retVal = it && it.ret !== '' && it.ret != null && +it.ret !== 0 ? nf(it.ret) : '';
+    const qtyVal = it && it.qty !== '' && it.qty != null ? nf(it.qty) : '';
+    const netVal = it && it.net !== '' && it.net != null ? nf(it.net) : '';
+    const amtVal = it && it.amt !== '' && it.amt != null ? nf(+(+it.amt).toFixed(1)) : '';
+    [hasRow ? (it.name || '') : '', hasRow ? qtyVal : '', hasRow ? retVal : '', hasRow ? netVal : '', hasRow ? amtVal : ''].forEach((s, k) => {
       bx(x0 + cx[k], y, cw[k], rh);
-      t(s, k ? x0 + cx[k] + cw[k] - 8 : x0 + 6, y + rh / 2, 0, k ? 'right' : 'left', 14);
+      t(s, k ? x0 + cx[k] + cw[k] - 8 : x0 + 6, y + rh / 2, 0, k ? 'right' : 'left', 14, k === 0 ? cw[0] - 12 : undefined);
     });
     y += rh;
   }
+  const tot = +bd.todayAmt || 0;
   bx(x0, y, cx[4], rh, '#7ccf5a'); t("Today's Amount", x0 + cx[4] - 8, y + rh / 2, 1, 'right');
   bx(x0 + cx[4], y, cw[4], rh, '#7ccf5a'); t(String(Math.round(tot)), x0 + tw - 8, y + rh / 2, 1, 'right');
   y += rh + 12;
 
-  const xTot = dayTot(rid, d), pc = xTot.o, ic = xTot.iss, rc = xTot.rt, pp = S.pay.filter(z => z.r == rid && !z.void && z.date == d), ca = pp.filter(z => z.m == 'Cash').reduce((a, z) => a + z.amt, 0), on = pp.reduce((a, z) => a + z.amt, 0) - ca, pr = coR(rid, addD(d, -1));
-  const A = [['मागील बाकी क्रेट', pc], ['आजचे क्रेट', ic], ['एकूण क्रेट', pc + ic], ['जमा क्रेट', rc], ['एकूण बाकी क्रेट', pc + ic - rc], ['', '']], B = [['मागील बाकी रक्कम', pr], ['आजची रक्कम', tot], ['एकूण रक्कम', pr + tot], ['जमा रोख रक्कम', ca], ['जमा ऑनलाईन रक्कम', on], ['एकूण बाकी रक्कम', pr + tot - ca - on]];
+  const A = [['मागील बाकी क्रेट', bd.pc], ['आजचे क्रेट', bd.ic], ['एकूण क्रेट', bd.tc], ['जमा क्रेट', bd.rc], ['एकूण बाकी क्रेट', bd.bc], ['', '']], B = [['मागील बाकी रक्कम', bd.pr], ['आजची रक्कम', tot], ['एकूण रक्कम', bd.totDue], ['जमा रोख रक्कम', bd.ca], ['जमा ऑनलाईन रक्कम', bd.on], ['एकूण बाकी रक्कम', bd.closeDue]];
   for (let i = 0; i < 6; i++) {
     bx(x0, y, 200, rh); bx(x0 + 200, y, 85, rh); bx(x0 + 300, y, 190, rh); bx(x0 + 490, y, 90, rh);
     t(A[i][0], x0 + 6, y + rh / 2);
-    t(String(A[i][1]), x0 + 280, y + rh / 2, 0, 'right');
+    t(A[i][1] === '' || A[i][1] == null ? '' : String(A[i][1]), x0 + 280, y + rh / 2, 0, 'right');
     t(B[i][0], x0 + 306, y + rh / 2);
-    t(String(Math.round(B[i][1])), x0 + 574, y + rh / 2, 0, 'right');
+    t(String(Math.round(+B[i][1] || 0)), x0 + 574, y + rh / 2, 0, 'right');
     y += rh;
   }
 }
@@ -3850,35 +3985,32 @@ async function dlBill(r, d) {
 function getBillMessage(rid, d) {
   const r = RT(rid);
   if (!r) return '';
-  const dd = new Date(d + 'T00:00:00');
-  const dateStr = md(dd.getDate()) + ' ' + MN[dd.getMonth()] + ' ' + md(dd.getFullYear()) + ' (' + WD[dd.getDay()] + ')';
-  const o = (S.orders[d] || {})[rid] || {};
-  const L = S.prod.filter(p => o[p.id] != null);
-  
+  const bd = getBillData(rid, d);
+  const dateStr = `${bd.dateStr}${bd.dayStr ? ` (${bd.dayStr})` : ''}`;
+  const L = (bd.items || []).filter(it => (it.name || '').trim() !== '' || (+it.qty || 0) !== 0 || (+it.net || 0) !== 0 || (+it.amt || 0) !== 0);
+
   let itemsText = '';
-  let tot = 0;
-  L.forEach(p => {
-    const q = o[p.id] || 0;
-    const rt = rate(p, d, rid);
-    const a = q * rt;
-    tot += a;
-    const pName = p.mr || (p.brand + ' ' + p.name);
-    itemsText += `• ${pName}: ${nf(q)} L @ ₹${rt} = ₹${Math.round(a)}\n`;
+  L.forEach(it => {
+    const qNet = +it.net || 0;
+    const rt = +it.rate || 0;
+    const a = +it.amt || 0;
+    const retNote = (+it.ret || 0) ? ` (पाठवले: ${nf(it.qty || 0)}, रिटर्न: ${nf(it.ret)})` : '';
+    itemsText += `• ${it.name}: ${nf(qNet)} L${retNote}${rt ? ` @ ₹${rt}` : ''} = ₹${Math.round(a)}\n`;
   });
 
-  const xTot = dayTot(rid, d);
-  const pc = xTot.o, ic = xTot.iss, rc = xTot.rt;
-  const crateBal = pc + ic - rc;
+  const tot = +bd.todayAmt || 0;
+  const pr = +bd.pr || 0;
+  const totalDue = +bd.totDue || 0;
+  const ca = +bd.ca || 0;
+  const on = +bd.on || 0;
+  const closingDue = +bd.closeDue || 0;
+  const pc = +bd.pc || 0;
+  const ic = +bd.ic || 0;
+  const rc = +bd.rc || 0;
+  const crateBal = +bd.bc || 0;
 
-  const pp = S.pay.filter(z => z.r == rid && !z.void && z.date == d);
-  const ca = pp.filter(z => z.m == 'Cash').reduce((a, z) => a + z.amt, 0);
-  const on = pp.reduce((a, z) => a + z.amt, 0) - ca;
-  const pr = coR(rid, addD(d, -1));
-  const totalDue = pr + tot;
-  const closingDue = totalDue - ca - on;
-
-  const msg = `🧾 *${S.cfg.biz || 'निखिल दुध डेअरी (Nikhil Milk Dairy Pune)'}*
-👤 *ग्राहक:* ${r.name}
+  const msg = `🧾 *${bd.biz}*
+👤 *ग्राहक:* ${bd.customerName}
 📅 *तारीख:* ${dateStr}
 ----------------------------------
 🥛 *आजचे दुध तपशील (Milk Details):*
@@ -3959,6 +4091,285 @@ async function sendWhatsAppBill(rid, d) {
     : `💬 WhatsApp opened for ${r.name} · PNG downloaded as backup`);
 }
 
+function openEditBillModal(rid, d) {
+  const r = RT(rid);
+  if (!r) return;
+  const dlg = $('#dlg');
+  dlg.style.maxWidth = '780px';
+  dlg.style.width = '96vw';
+
+  let draft = getBillData(rid, d);
+  const prodCatalog = getOrderedProds(activeProds());
+  const prodRateByLabel = Object.fromEntries(prodCatalog.map(p => [billProdName(p).toLowerCase(), rate(p, d, rid)]));
+
+  const syncSummaryInputs = () => {
+    const map = {
+      eb_todayAmt: Math.round(+draft.todayAmt || 0),
+      eb_pr: Math.round(+draft.pr || 0),
+      eb_todayAmt2: Math.round(+draft.todayAmt || 0),
+      eb_totDue: Math.round(+draft.totDue || 0),
+      eb_ca: Math.round(+draft.ca || 0),
+      eb_on: Math.round(+draft.on || 0),
+      eb_closeDue: Math.round(+draft.closeDue || 0),
+      eb_pc: +draft.pc || 0,
+      eb_ic: +draft.ic || 0,
+      eb_tc: +draft.tc || 0,
+      eb_rc: +draft.rc || 0,
+      eb_bc: +draft.bc || 0
+    };
+    Object.keys(map).forEach(id => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = map[id];
+    });
+  };
+
+  const renderRows = () => {
+    const tbody = document.getElementById('eb_rows');
+    if (!tbody) return;
+    tbody.innerHTML = draft.items.map((it, idx) => `
+      <tr style="background:#fff">
+        <td style="padding:4px;border:1px solid #000">
+          <input list="billProdSuggestions" value="${esc(it.name || '')}" oninput="ebRowChange(${idx},'name',this.value)" style="width:100%;min-width:165px;padding:4px 6px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;color:#000;font-size:13px" placeholder="Brand (Product Name)">
+        </td>
+        <td style="padding:4px;border:1px solid #000">
+          <input type="number" step="any" min="0" value="${it.qty !== '' && it.qty != null ? it.qty : ''}" oninput="ebRowChange(${idx},'qty',this.value)" style="width:72px;padding:4px 6px;text-align:right;border:1px solid #cbd5e1;border-radius:4px;background:#fff;color:#000;font-size:13px">
+        </td>
+        <td style="padding:4px;border:1px solid #000">
+          <input type="number" step="any" min="0" value="${it.ret !== '' && it.ret != null ? it.ret : ''}" oninput="ebRowChange(${idx},'ret',this.value)" style="width:68px;padding:4px 6px;text-align:right;border:1px solid #cbd5e1;border-radius:4px;background:#fff;color:#000;font-size:13px" placeholder="0">
+        </td>
+        <td style="padding:4px;border:1px solid #000">
+          <input id="eb_net_${idx}" type="number" step="any" min="0" value="${it.net !== '' && it.net != null ? it.net : ''}" oninput="ebRowChange(${idx},'net',this.value)" style="width:72px;padding:4px 6px;text-align:right;border:1px solid #cbd5e1;border-radius:4px;background:#fff;color:#000;font-size:13px">
+        </td>
+        <td style="padding:4px;border:1px solid #000">
+          <input id="eb_rate_${idx}" type="number" step="any" min="0" value="${it.rate !== '' && it.rate != null ? it.rate : ''}" oninput="ebRowChange(${idx},'rate',this.value)" style="width:66px;padding:4px 6px;text-align:right;border:1px solid #cbd5e1;border-radius:4px;background:#fff;color:#000;font-size:13px">
+        </td>
+        <td style="padding:4px;border:1px solid #000">
+          <input id="eb_amt_${idx}" type="number" step="any" value="${it.amt !== '' && it.amt != null ? it.amt : ''}" oninput="ebRowChange(${idx},'amt',this.value)" style="width:82px;padding:4px 6px;text-align:right;border:1px solid #cbd5e1;border-radius:4px;background:#fff;color:#000;font-weight:700;font-size:13px">
+        </td>
+        <td style="padding:4px;border:1px solid #000;text-align:center">
+          <button type="button" onclick="ebRemoveRow(${idx})" title="Remove row" style="padding:2px 7px;background:#fee2e2;color:#b91c1c;border:1px solid #fca5a5;border-radius:4px;cursor:pointer;font-weight:700">✕</button>
+        </td>
+      </tr>
+    `).join('') || `<tr><td colspan="7" style="padding:10px;text-align:center;color:#64748b;border:1px solid #000">No milk rows. Click "+ Add Row" below.</td></tr>`;
+  };
+
+  dlg.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h3 style="margin:0;font-size:17px">✏️ Edit Bill — ${esc(r.name)} (${fd(d)})</h3>
+      <button type="button" onclick="$('#dlg').close()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--mu);line-height:1">✕</button>
+    </div>
+    <datalist id="billProdSuggestions">
+      ${prodCatalog.map(p => `<option value="${esc(billProdName(p))}"></option>`).join('')}
+    </datalist>
+    <div style="max-height:72vh;overflow-y:auto;background:#ffe600;padding:12px;border-radius:6px;border:1px solid #000;color:#000">
+      <div style="background:#fff;padding:10px;border:1px solid #000">
+        <div style="border:1px solid #000;padding:4px;margin-bottom:2px">
+          <input id="eb_biz" value="${esc(draft.biz)}" style="width:100%;text-align:center;font-weight:700;font-size:16px;border:1px dashed #94a3b8;padding:4px;background:#fff;color:#000">
+        </div>
+        <div style="border:1px solid #000;background:#ff7ab8;padding:4px;margin-bottom:2px">
+          <input id="eb_cust" value="${esc(draft.customerName)}" style="width:100%;text-align:center;font-weight:700;font-size:14px;border:1px dashed #000;padding:4px;background:rgba(255,255,255,0.85);color:#000">
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:8px">
+          <div style="border:1px solid #000;padding:4px"><input id="eb_dateStr" value="${esc(draft.dateStr)}" style="width:100%;text-align:center;border:1px dashed #94a3b8;padding:3px;background:#fff;color:#000"></div>
+          <div style="border:1px solid #000;padding:4px"><input id="eb_dayStr" value="${esc(draft.dayStr)}" style="width:100%;text-align:center;border:1px dashed #94a3b8;padding:3px;background:#fff;color:#000"></div>
+        </div>
+
+        <div style="overflow-x:auto">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;color:#000">
+            <thead>
+              <tr style="background:#f8fafc">
+                <th style="padding:6px;border:1px solid #000;text-align:left;color:#000">दुधाचे नाव</th>
+                <th style="padding:6px;border:1px solid #000;text-align:right;color:#000">दुधाचे प्रमाण</th>
+                <th style="padding:6px;border:1px solid #000;text-align:right;color:#000">रिटर्न दूध</th>
+                <th style="padding:6px;border:1px solid #000;text-align:right;color:#000">एकूण दूध</th>
+                <th style="padding:6px;border:1px solid #000;text-align:right;color:#000">दर ₹</th>
+                <th style="padding:6px;border:1px solid #000;text-align:right;color:#000">रक्कम</th>
+                <th style="padding:6px;border:1px solid #000;text-align:center;color:#000">✕</th>
+              </tr>
+            </thead>
+            <tbody id="eb_rows"></tbody>
+            <tfoot>
+              <tr style="background:#7ccf5a">
+                <td colspan="5" style="padding:6px 8px;border:1px solid #000;text-align:right;font-weight:700;color:#000">Today's Amount</td>
+                <td style="padding:4px;border:1px solid #000"><input id="eb_todayAmt" type="number" step="any" value="${Math.round(+draft.todayAmt || 0)}" oninput="ebSummaryChange('todayAmt',this.value)" style="width:82px;padding:4px 6px;text-align:right;font-weight:700;border:1px solid #000;background:#fff;color:#000"></td>
+                <td style="border:1px solid #000"></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div style="margin:6px 0 10px">
+          <button type="button" onclick="ebAddRow()" style="padding:4px 10px;font-size:12px;font-weight:700;background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;border-radius:4px;cursor:pointer">+ Add Row</button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;color:#000">
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">मागील बाकी क्रेट</td><td style="padding:3px;border:1px solid #000"><input id="eb_pc" type="number" step="any" value="${+draft.pc || 0}" oninput="ebSummaryChange('pc',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">आजचे क्रेट</td><td style="padding:3px;border:1px solid #000"><input id="eb_ic" type="number" step="any" value="${+draft.ic || 0}" oninput="ebSummaryChange('ic',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">एकूण क्रेट</td><td style="padding:3px;border:1px solid #000"><input id="eb_tc" type="number" step="any" value="${+draft.tc || 0}" oninput="ebSummaryChange('tc',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">जमा क्रेट</td><td style="padding:3px;border:1px solid #000"><input id="eb_rc" type="number" step="any" value="${+draft.rc || 0}" oninput="ebSummaryChange('rc',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;font-weight:700;color:#000">एकूण बाकी क्रेट</td><td style="padding:3px;border:1px solid #000"><input id="eb_bc" type="number" step="any" value="${+draft.bc || 0}" oninput="ebSummaryChange('bc',this.value)" style="width:100%;text-align:right;padding:3px 6px;font-weight:700;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+          </table>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;color:#000">
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">मागील बाकी रक्कम</td><td style="padding:3px;border:1px solid #000"><input id="eb_pr" type="number" step="any" value="${Math.round(+draft.pr || 0)}" oninput="ebSummaryChange('pr',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">आजची रक्कम</td><td style="padding:3px;border:1px solid #000"><input id="eb_todayAmt2" type="number" step="any" value="${Math.round(+draft.todayAmt || 0)}" oninput="ebSummaryChange('todayAmt',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">एकूण रक्कम</td><td style="padding:3px;border:1px solid #000"><input id="eb_totDue" type="number" step="any" value="${Math.round(+draft.totDue || 0)}" oninput="ebSummaryChange('totDue',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">जमा रोख रक्कम</td><td style="padding:3px;border:1px solid #000"><input id="eb_ca" type="number" step="any" value="${Math.round(+draft.ca || 0)}" oninput="ebSummaryChange('ca',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;color:#000">जमा ऑनलाईन रक्कम</td><td style="padding:3px;border:1px solid #000"><input id="eb_on" type="number" step="any" value="${Math.round(+draft.on || 0)}" oninput="ebSummaryChange('on',this.value)" style="width:100%;text-align:right;padding:3px 6px;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+            <tr><td style="padding:5px 6px;border:1px solid #000;font-weight:700;color:#000">एकूण बाकी रक्कम</td><td style="padding:3px;border:1px solid #000"><input id="eb_closeDue" type="number" step="any" value="${Math.round(+draft.closeDue || 0)}" oninput="ebSummaryChange('closeDue',this.value)" style="width:100%;text-align:right;padding:3px 6px;font-weight:700;border:1px solid #cbd5e1;background:#fff;color:#000"></td></tr>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;flex-wrap:wrap">
+      <button type="button" class="s" onclick="ebResetToAuto()" style="color:var(--rd);border-color:var(--rd)">🔄 Reset to Auto</button>
+      <div style="display:flex;gap:8px">
+        <button type="button" onclick="$('#dlg').close()">Cancel</button>
+        <button type="button" class="p" onclick="ebSaveBill()">💾 Save Bill</button>
+      </div>
+    </div>
+  `;
+
+  window.ebRowChange = (idx, field, val) => {
+    const it = draft.items[idx];
+    if (!it) return;
+    if (field === 'name') {
+      it.name = val;
+      const matchedRate = prodRateByLabel[(val || '').trim().toLowerCase()];
+      if (matchedRate !== undefined && (it.rate === '' || it.rate == null || +it.rate === 0)) {
+        it.rate = matchedRate;
+        const rEl = document.getElementById('eb_rate_' + idx);
+        if (rEl) rEl.value = matchedRate;
+        if (it.net !== '' && it.net != null) {
+          it.amt = +((+it.net || 0) * matchedRate).toFixed(1);
+          const aEl = document.getElementById('eb_amt_' + idx);
+          if (aEl) aEl.value = it.amt;
+        }
+      }
+    } else if (field === 'qty' || field === 'ret') {
+      it[field] = val === '' ? '' : +val;
+      const q = +it.qty || 0;
+      const ret = +it.ret || 0;
+      it.net = Math.max(0, +(q - ret).toFixed(2));
+      it.amt = +(it.net * (+it.rate || 0)).toFixed(1);
+      const nEl = document.getElementById('eb_net_' + idx);
+      const aEl = document.getElementById('eb_amt_' + idx);
+      if (nEl) nEl.value = it.net;
+      if (aEl) aEl.value = it.amt;
+    } else if (field === 'net' || field === 'rate') {
+      it[field] = val === '' ? '' : +val;
+      it.amt = +((+it.net || 0) * (+it.rate || 0)).toFixed(1);
+      const aEl = document.getElementById('eb_amt_' + idx);
+      if (aEl) aEl.value = it.amt;
+    } else if (field === 'amt') {
+      it.amt = val === '' ? '' : +val;
+    }
+    if (field !== 'name') {
+      draft.todayAmt = draft.items.reduce((a, x) => a + (+x.amt || 0), 0);
+      draft.totDue = (+draft.pr || 0) + draft.todayAmt;
+      draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
+      syncSummaryInputs();
+    }
+  };
+
+  window.ebSummaryChange = (field, val) => {
+    const num = val === '' ? 0 : +val;
+    if (field === 'todayAmt') {
+      draft.todayAmt = num;
+      draft.totDue = (+draft.pr || 0) + draft.todayAmt;
+      draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
+    } else if (field === 'pr') {
+      draft.pr = num;
+      draft.totDue = draft.pr + (+draft.todayAmt || 0);
+      draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
+    } else if (field === 'totDue') {
+      draft.totDue = num;
+      draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
+    } else if (field === 'ca' || field === 'on') {
+      draft[field] = num;
+      draft.closeDue = (+draft.totDue || 0) - (+draft.ca || 0) - (+draft.on || 0);
+    } else if (field === 'closeDue') {
+      draft.closeDue = num;
+    } else if (field === 'pc' || field === 'ic') {
+      draft[field] = num;
+      draft.tc = (+draft.pc || 0) + (+draft.ic || 0);
+      draft.bc = draft.tc - (+draft.rc || 0);
+    } else if (field === 'tc' || field === 'rc') {
+      draft[field] = num;
+      draft.bc = (+draft.tc || 0) - (+draft.rc || 0);
+    } else if (field === 'bc') {
+      draft.bc = num;
+    }
+    syncSummaryInputs();
+  };
+
+  window.ebAddRow = () => {
+    draft.items.push({ pid: '', name: '', qty: '', ret: '', net: '', rate: '', amt: '' });
+    renderRows();
+  };
+
+  window.ebRemoveRow = (idx) => {
+    draft.items.splice(idx, 1);
+    draft.todayAmt = draft.items.reduce((a, x) => a + (+x.amt || 0), 0);
+    draft.totDue = (+draft.pr || 0) + draft.todayAmt;
+    draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
+    renderRows();
+    syncSummaryInputs();
+  };
+
+  window.ebResetToAuto = () => {
+    if (S.billEdits && S.billEdits[d]) {
+      delete S.billEdits[d][rid];
+      if (!Object.keys(S.billEdits[d]).length) delete S.billEdits[d];
+    }
+    log('Bill reset', `${r.name} on ${d} reverted to auto`);
+    save();
+    dlg.close();
+    go();
+    toast('Bill reset to automatic values');
+  };
+
+  window.ebSaveBill = () => {
+    const bizEl = document.getElementById('eb_biz');
+    const custEl = document.getElementById('eb_cust');
+    const dateEl = document.getElementById('eb_dateStr');
+    const dayEl = document.getElementById('eb_dayStr');
+    draft.biz = bizEl ? bizEl.value.trim() || draft.biz : draft.biz;
+    draft.customerName = custEl ? custEl.value.trim() || draft.customerName : draft.customerName;
+    draft.dateStr = dateEl ? dateEl.value.trim() : draft.dateStr;
+    draft.dayStr = dayEl ? dayEl.value.trim() : draft.dayStr;
+
+    S.billEdits = S.billEdits || {};
+    S.billEdits[d] = S.billEdits[d] || {};
+    S.billEdits[d][rid] = {
+      biz: draft.biz,
+      customerName: draft.customerName,
+      dateStr: draft.dateStr,
+      dayStr: draft.dayStr,
+      items: draft.items.map(x => ({ ...x })),
+      todayAmt: +draft.todayAmt || 0,
+      pc: +draft.pc || 0,
+      ic: +draft.ic || 0,
+      tc: +draft.tc || 0,
+      rc: +draft.rc || 0,
+      bc: +draft.bc || 0,
+      pr: +draft.pr || 0,
+      totDue: +draft.totDue || 0,
+      ca: +draft.ca || 0,
+      on: +draft.on || 0,
+      closeDue: +draft.closeDue || 0
+    };
+    log('Bill edited', `${draft.customerName} on ${d} (₹${Math.round(draft.todayAmt)})`);
+    save();
+    dlg.close();
+    go();
+    toast('Bill updated successfully!');
+  };
+
+  renderRows();
+  dlg.showModal();
+}
+
 let billQ = '';
 function filterBills(q) {
   billQ = (q || '').trim();
@@ -3984,11 +4395,12 @@ function pBill() {
     if (billQ) filterBills(billQ);
   }, 0);
   const cards = S.ret.map(r => {
-    const pr = coR(r.id, prevBD);
-    const tod = billed(r.id, BD);
-    const totBill = pr + tod;
-    const pdDay = paid(r.id, BD);
-    const balDue = totBill - pdDay;
+    const bd = getBillData(r.id, BD);
+    const pr = +bd.pr || 0;
+    const tod = +bd.todayAmt || 0;
+    const totBill = +bd.totDue || 0;
+    const pdDay = (+bd.ca || 0) + (+bd.on || 0);
+    const balDue = +bd.closeDue || 0;
     return `
     <div class="bill-card" data-bill-name="${esc((r.name + ' ' + (r.route || '') + ' ' + r.id).toLowerCase())}">
       <div style="width:100%;max-width:580px;display:flex;flex-wrap:wrap;gap:6px 12px;justify-content:space-between;padding:8px 10px;background:var(--sf);border:1px solid var(--bd);border-radius:6px;font-size:12px">
@@ -3998,8 +4410,11 @@ function pBill() {
         <span>Paid (${fd(BD)}): <b>${inr(pdDay)}</b></span>
         <span>Balance Due: <b style="color:${balDue > 0 ? 'var(--rd)' : 'var(--g)'}">${inr(balDue)}</b></span>
       </div>
-      <canvas id="bc_${esc(r.id)}" style="display:block;width:100%;max-width:580px;height:auto;border:1px solid var(--bd);border-radius:4px"></canvas>
-      <button class="p" style="width:100%;background:#25D366;border-color:#20ba5a;color:#fff;font-weight:700;padding:10px 14px" data-rid="${esc(r.id)}" onclick="sendWhatsAppBill(this.dataset.rid,'${BD}')">💬 Send Bill on WhatsApp</button>
+      <canvas id="bc_${esc(r.id)}" data-rid="${esc(r.id)}" onclick="openEditBillModal(this.dataset.rid,'${BD}')" title="Click to edit bill" style="display:block;width:100%;max-width:580px;height:auto;border:1px solid var(--bd);border-radius:4px;cursor:pointer"></canvas>
+      <div style="display:flex;gap:8px;width:100%;max-width:580px">
+        <button class="s" style="flex:0 0 auto;font-weight:700;padding:10px 14px" data-rid="${esc(r.id)}" onclick="openEditBillModal(this.dataset.rid,'${BD}')">✏️ Edit Bill${bd.isEdited ? ' ✓' : ''}</button>
+        <button class="p" style="flex:1;background:#25D366;border-color:#20ba5a;color:#fff;font-weight:700;padding:10px 14px" data-rid="${esc(r.id)}" onclick="sendWhatsAppBill(this.dataset.rid,'${BD}')">💬 Send Bill on WhatsApp</button>
+      </div>
     </div>`;
   }).join('');
   return `<h1>Daily Bills</h1><div class="bar"><label>Date<input type="date" value="${BD}" onchange="setMasterDate(this.value)"></label>${BD !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button><span class="pill a">Viewing till ${fd(BD)}</span>` : ''}<label>Search<input type="search" id="billSearch" value="${esc(billQ)}" placeholder="Search retailer..." oninput="filterBills(this.value)" style="min-width:200px"></label></div><div class="bills-grid" id="billsGrid">${cards}</div><div id="billsEmpty" class="note" style="display:${S.ret.length ? 'none' : 'block'};padding:18px 0">No bills found.</div>`;
