@@ -1590,6 +1590,7 @@ function saveCrateModal(rId) {
   }
 
   syncAutoCrates(D);
+  syncBillEditFromRegister(r.id, D, null);
   save();
   refresh();
   $('#dlg').close();
@@ -2284,6 +2285,7 @@ function commit(el) {
     else S.orders[D][id][x] = v;
     el.classList.toggle('e', v === undefined);
     syncAutoCrates(D);
+    syncBillEditFromRegister(id, D, x);
   } else {
     setReg(id, t == 'i' ? 'iss' : 'ret', v, t == 'i');
   }
@@ -2291,10 +2293,10 @@ function commit(el) {
   refresh();
 }
 
-function setReg(r, f, v, isManual = false) {
-  const oth = sum(act().filter(t => t.r == r && t.date == D && t.src != 'register'), f);
-  const q = reqCrates(r, D);
-  const regTxs = S.tx.filter(t => t.r == r && t.date == D && t.src == 'register' && !t.void);
+function setReg(r, f, v, isManual = false, d = D) {
+  const oth = sum(act().filter(t => t.r == r && t.date == d && t.src != 'register'), f);
+  const q = reqCrates(r, d);
+  const regTxs = S.tx.filter(t => t.r == r && t.date == d && t.src == 'register' && !t.void);
   let g = regTxs[0];
 
   if (v === undefined && f === 'iss') {
@@ -2302,6 +2304,7 @@ function setReg(r, f, v, isManual = false) {
       g.issManual = false;
       g.iss = q;
     }
+    syncBillEditFromRegister(r, d, null);
     return;
   }
 
@@ -2309,7 +2312,7 @@ function setReg(r, f, v, isManual = false) {
 
   if (!g) {
     if (!nv && f !== 'iss') return;
-    g = { id: S.seq++, date: D, r, b: 'Total', iss: f === 'iss' ? nv : q, ret: f === 'ret' ? nv : 0, loose: 0, cap: 12, note: 'Daily register delivery', src: 'register', void: 0, issManual: f === 'iss' && isManual };
+    g = { id: S.seq++, date: d, r, b: 'Total', iss: f === 'iss' ? nv : q, ret: f === 'ret' ? nv : 0, loose: 0, cap: 12, note: 'Daily register delivery', src: 'register', void: 0, issManual: f === 'iss' && isManual };
     S.tx.push(g);
   } else {
     if (regTxs.length > 1) {
@@ -2322,9 +2325,11 @@ function setReg(r, f, v, isManual = false) {
   }
 
   if (f === 'iss' && isManual) g.issManual = true;
-  if (g[f] == nv) return;
-  log('Register entry', `${RT(r).name} · Crates · ${f == 'iss' ? 'issued' : 'returned'} ${g[f]} → ${nv} on ${D}`);
-  g[f] = nv;
+  if (g[f] != nv) {
+    log('Register entry', `${RT(r).name} · Crates · ${f == 'iss' ? 'issued' : 'returned'} ${g[f]} → ${nv} on ${d}`);
+    g[f] = nv;
+  }
+  syncBillEditFromRegister(r, d, null);
 }
 
 document.addEventListener('keydown', e => {
@@ -2729,7 +2734,7 @@ function pProd() {
       <b>➕ Add Product (नवीन उत्पादन / ब्रँड जोडा)</b>
       <div class="bar" style="margin-top:8px">
         <label>Brand (निवडा किंवा नवीन टाईप करा)
-          <input id="pb" list="brandDatalist" style="width:160px;font-weight:600" placeholder="Type or select brand..." value="${brandsList[0] || 'Gokul'}">
+          <input id="pb" list="brandDatalist" style="width:160px;font-weight:600" placeholder="Type or select brand...">
         </label>
         <label>Name / pack (उत्पादनाचे नाव / प्रमाण)
           <input id="pnm" placeholder="उदा. Cow 500ml, Dahi 200g..." style="width:180px">
@@ -3874,6 +3879,63 @@ function importExcelFile(input) {
 const MN = ['जानेवारी', 'फेब्रुवारी', 'मार्च', 'एप्रिल', 'मे', 'जून', 'जुलै', 'ऑगस्ट', 'सप्टेंबर', 'ऑक्टोबर', 'नोव्हेंबर', 'डिसेंबर'], WD = ['रविवार', 'सोमवार', 'मंगळवार', 'बुधवार', 'गुरुवार', 'शुक्रवार', 'शनिवार'], md = s => String(s).replace(/\d/g, x => '०१२३४५६७८९'[x]), nf = n => String(+(+n).toFixed(2));
 const billProdName = p => p ? `${p.brand} (${p.name})` : '';
 
+function findProdForBillItemName(name) {
+  const key = (name || '').trim().toLowerCase();
+  if (!key) return null;
+  const list = [...activeProds(), ...(S.prod || []).filter(p => p.isActive === false)];
+  return list.find(p => billProdName(p).toLowerCase() === key || (p.brand + ' ' + p.name).toLowerCase() === key) || null;
+}
+
+function syncBillEditFromRegister(rid, d = D, changedPid = null) {
+  if (!S.billEdits || !S.billEdits[d] || !S.billEdits[d][rid]) return;
+  const ed = S.billEdits[d][rid];
+  ed.items = Array.isArray(ed.items) ? ed.items : [];
+
+  if (changedPid) {
+    const q = ((S.orders[d] || {})[rid] || {})[changedPid];
+    const p = (S.prod || []).find(x => x.id === changedPid);
+    const pLabel = p ? billProdName(p).toLowerCase() : '';
+    const matchIdx = ed.items.findIndex(it => it.pid === changedPid || (!it.pid && pLabel && (it.name || '').trim().toLowerCase() === pLabel));
+
+    if (q == null) {
+      if (matchIdx !== -1) {
+        ed.items = ed.items.filter((it, i) => !(it.pid === changedPid || i === matchIdx));
+      }
+    } else {
+      if (matchIdx !== -1) {
+        const row = ed.items[matchIdx];
+        row.pid = changedPid;
+        const retQ = +row.ret || 0;
+        const rt = (row.rate !== '' && row.rate != null) ? (+row.rate || 0) : (p ? rate(p, d, rid) : 0);
+        row.net = +q;
+        row.qty = +((+q) + retQ).toFixed(2);
+        row.rate = rt;
+        row.amt = +(row.net * rt).toFixed(1);
+      } else if (p) {
+        const rt = rate(p, d, rid);
+        ed.items.push({ pid: changedPid, name: billProdName(p), qty: +q, ret: 0, net: +q, rate: rt, amt: +((+q) * rt).toFixed(1) });
+        const orderIndex = new Map(getOrderedProds().map((op, i) => [op.id, i]));
+        ed.items.sort((a, b) => {
+          const ia = a.pid && orderIndex.has(a.pid) ? orderIndex.get(a.pid) : 999999;
+          const ib = b.pid && orderIndex.has(b.pid) ? orderIndex.get(b.pid) : 999999;
+          return ia - ib;
+        });
+      }
+    }
+  }
+
+  const xTot = dayTot(rid, d);
+  ed.pc = xTot.o;
+  ed.ic = xTot.iss;
+  ed.rc = xTot.rt;
+  ed.tc = xTot.o + xTot.iss;
+  ed.bc = xTot.o + xTot.iss - xTot.rt;
+
+  ed.todayAmt = ed.items.reduce((a, x) => a + (+x.amt || 0), 0);
+  ed.totDue = (+ed.pr || 0) + ed.todayAmt;
+  ed.closeDue = ed.totDue - (+ed.ca || 0) - (+ed.on || 0);
+}
+
 function buildAutoBillData(rid, d) {
   const r = RT(rid);
   const dd = new Date(d + 'T00:00:00');
@@ -3913,6 +3975,10 @@ function getBillData(rid, d) {
   return {
     ...auto,
     ...ed,
+    biz: auto.biz,
+    customerName: auto.customerName,
+    dateStr: auto.dateStr,
+    dayStr: auto.dayStr,
     items: Array.isArray(ed.items) ? ed.items.map(x => ({ ...x })) : auto.items,
     isEdited: true
   };
@@ -4099,6 +4165,8 @@ function openEditBillModal(rid, d) {
   dlg.style.width = '96vw';
 
   let draft = getBillData(rid, d);
+  const origAutoPc = +dayTot(rid, d).o || 0;
+  let pcEdited = false, icEdited = false, rcEdited = false, tcEdited = false, bcEdited = false;
   const prodCatalog = getOrderedProds(activeProds());
   const prodRateByLabel = Object.fromEntries(prodCatalog.map(p => [billProdName(p).toLowerCase(), rate(p, d, rid)]));
 
@@ -4163,15 +4231,15 @@ function openEditBillModal(rid, d) {
     </datalist>
     <div style="max-height:72vh;overflow-y:auto;background:#ffe600;padding:12px;border-radius:6px;border:1px solid #000;color:#000">
       <div style="background:#fff;padding:10px;border:1px solid #000">
-        <div style="border:1px solid #000;padding:4px;margin-bottom:2px">
-          <input id="eb_biz" value="${esc(draft.biz)}" style="width:100%;text-align:center;font-weight:700;font-size:16px;border:1px dashed #94a3b8;padding:4px;background:#fff;color:#000">
+        <div style="border:1px solid #000;padding:6px 8px;margin-bottom:2px;text-align:center;font-weight:700;font-size:17px;color:#000">
+          ${esc(draft.biz)}
         </div>
-        <div style="border:1px solid #000;background:#ff7ab8;padding:4px;margin-bottom:2px">
-          <input id="eb_cust" value="${esc(draft.customerName)}" style="width:100%;text-align:center;font-weight:700;font-size:14px;border:1px dashed #000;padding:4px;background:rgba(255,255,255,0.85);color:#000">
+        <div style="border:1px solid #000;background:#ff7ab8;padding:5px 8px;margin-bottom:2px;text-align:center;font-weight:700;font-size:15px;color:#000">
+          ${esc(draft.customerName)}
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-bottom:8px">
-          <div style="border:1px solid #000;padding:4px"><input id="eb_dateStr" value="${esc(draft.dateStr)}" style="width:100%;text-align:center;border:1px dashed #94a3b8;padding:3px;background:#fff;color:#000"></div>
-          <div style="border:1px solid #000;padding:4px"><input id="eb_dayStr" value="${esc(draft.dayStr)}" style="width:100%;text-align:center;border:1px dashed #94a3b8;padding:3px;background:#fff;color:#000"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0;margin-bottom:8px">
+          <div style="border:1px solid #000;padding:5px 8px;text-align:center;font-size:14px;color:#000">${esc(draft.dateStr)}</div>
+          <div style="border:1px solid #000;border-left:0;padding:5px 8px;text-align:center;font-size:14px;color:#000">${esc(draft.dayStr)}</div>
         </div>
 
         <div style="overflow-x:auto">
@@ -4235,8 +4303,11 @@ function openEditBillModal(rid, d) {
     if (!it) return;
     if (field === 'name') {
       it.name = val;
-      const matchedRate = prodRateByLabel[(val || '').trim().toLowerCase()];
-      if (matchedRate !== undefined && (it.rate === '' || it.rate == null || +it.rate === 0)) {
+      const mp = findProdForBillItemName(val);
+      const prevPid = it.pid || '';
+      it.pid = mp ? mp.id : '';
+      const matchedRate = mp ? rate(mp, d, rid) : prodRateByLabel[(val || '').trim().toLowerCase()];
+      if (matchedRate !== undefined && (it.rate === '' || it.rate == null || +it.rate === 0 || (mp && prevPid !== mp.id))) {
         it.rate = matchedRate;
         const rEl = document.getElementById('eb_rate_' + idx);
         if (rEl) rEl.value = matchedRate;
@@ -4245,6 +4316,10 @@ function openEditBillModal(rid, d) {
           const aEl = document.getElementById('eb_amt_' + idx);
           if (aEl) aEl.value = it.amt;
         }
+        draft.todayAmt = draft.items.reduce((a, x) => a + (+x.amt || 0), 0);
+        draft.totDue = (+draft.pr || 0) + draft.todayAmt;
+        draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
+        syncSummaryInputs();
       }
     } else if (field === 'qty' || field === 'ret') {
       it[field] = val === '' ? '' : +val;
@@ -4291,13 +4366,18 @@ function openEditBillModal(rid, d) {
     } else if (field === 'closeDue') {
       draft.closeDue = num;
     } else if (field === 'pc' || field === 'ic') {
+      if (field === 'pc') pcEdited = true;
+      if (field === 'ic') icEdited = true;
       draft[field] = num;
       draft.tc = (+draft.pc || 0) + (+draft.ic || 0);
       draft.bc = draft.tc - (+draft.rc || 0);
     } else if (field === 'tc' || field === 'rc') {
+      if (field === 'tc') tcEdited = true;
+      if (field === 'rc') rcEdited = true;
       draft[field] = num;
       draft.bc = (+draft.tc || 0) - (+draft.rc || 0);
     } else if (field === 'bc') {
+      bcEdited = true;
       draft.bc = num;
     }
     syncSummaryInputs();
@@ -4330,14 +4410,52 @@ function openEditBillModal(rid, d) {
   };
 
   window.ebSaveBill = () => {
-    const bizEl = document.getElementById('eb_biz');
-    const custEl = document.getElementById('eb_cust');
-    const dateEl = document.getElementById('eb_dateStr');
-    const dayEl = document.getElementById('eb_dayStr');
-    draft.biz = bizEl ? bizEl.value.trim() || draft.biz : draft.biz;
-    draft.customerName = custEl ? custEl.value.trim() || draft.customerName : draft.customerName;
-    draft.dateStr = dateEl ? dateEl.value.trim() : draft.dateStr;
-    draft.dayStr = dayEl ? dayEl.value.trim() : draft.dayStr;
+    // 1. Sync product quantities from Bill -> Daily Register (S.orders)
+    const isFinalized = S.fin && S.fin[d] === 'Finalized';
+    if (!isFinalized) {
+      const newOrderMap = {};
+      draft.items.forEach(it => {
+        const mp = findProdForBillItemName(it.name);
+        if (mp) it.pid = mp.id;
+        else if (!it.pid) it.pid = '';
+        if (it.pid) {
+          const hasQty = (it.net !== '' && it.net != null) || (it.qty !== '' && it.qty != null);
+          if (hasQty) {
+            const netVal = (it.net !== '' && it.net != null) ? Math.max(0, +it.net || 0) : Math.max(0, (+it.qty || 0) - (+it.ret || 0));
+            newOrderMap[it.pid] = (newOrderMap[it.pid] || 0) + netVal;
+          }
+        }
+      });
+      S.orders = S.orders || {};
+      S.orders[d] = S.orders[d] || {};
+      if (Object.keys(newOrderMap).length > 0) S.orders[d][rid] = newOrderMap;
+      else delete S.orders[d][rid];
+    }
+
+    // 2. Sync crate counts from Bill -> Daily Register (S.tx / opening crates)
+    if (pcEdited) {
+      const diffPrev = (+draft.pc || 0) - origAutoPc;
+      if (diffPrev !== 0) {
+        const curOpenTot = r.openTot != null ? r.openTot : (r.open ? Object.values(r.open).reduce((a, b) => a + (+b || 0), 0) : 0);
+        r.openTot = Math.max(0, curOpenTot + diffPrev);
+      }
+    }
+    if (icEdited) {
+      setReg(rid, 'iss', Math.max(0, Math.floor(+draft.ic || 0)), true, d);
+    } else {
+      syncAutoCrates(d);
+    }
+    if (rcEdited) {
+      setReg(rid, 'ret', Math.max(0, Math.floor(+draft.rc || 0)), false, d);
+    }
+    if (!pcEdited && !icEdited && !rcEdited && !tcEdited && !bcEdited) {
+      const xTot = dayTot(rid, d);
+      draft.pc = xTot.o;
+      draft.ic = xTot.iss;
+      draft.rc = xTot.rt;
+      draft.tc = xTot.o + xTot.iss;
+      draft.bc = xTot.o + xTot.iss - xTot.rt;
+    }
 
     S.billEdits = S.billEdits || {};
     S.billEdits[d] = S.billEdits[d] || {};
@@ -4363,7 +4481,7 @@ function openEditBillModal(rid, d) {
     save();
     dlg.close();
     go();
-    toast('Bill updated successfully!');
+    toast(isFinalized ? 'Bill updated (register is finalized)' : 'Bill & Daily Register synced!');
   };
 
   renderRows();
@@ -4553,6 +4671,13 @@ HTMLDialogElement.prototype.showModal = function() { tr(this); _sm.call(this); }
 const _cf = window.confirm.bind(window), _pr = window.prompt.bind(window);
 window.confirm = m => _cf(trs(m));
 window.prompt = m => _pr(trs(m));
+
+document.addEventListener('wheel', e => {
+  const el = document.activeElement;
+  if (el && el.tagName === 'INPUT' && el.type === 'number') {
+    el.blur();
+  }
+}, { passive: false });
 
 document.addEventListener('click', e => {
   if (e.target && e.target.matches && e.target.matches('input[type="date"]')) {
