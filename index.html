@@ -3008,10 +3008,6 @@ function openEditProdModal(id) {
       Product Name
       <input id="ed_pnm" value="${esc(p.name)}" style="margin-top:4px" placeholder="e.g. FC 500ml">
     </label>
-    <label style="display:block;font-size:12px;font-weight:600">
-      Bill / Marathi Display Name
-      <input id="ed_pmr" value="${esc(p.mr || '')}" style="margin-top:4px" placeholder="Optional bill name">
-    </label>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
       <label style="display:block;font-size:12px;font-weight:600">
         Rate ₹
@@ -3035,7 +3031,6 @@ function saveEditProdModal(id) {
   if (!p) return;
   const b = ($('#ed_pb').value || '').trim();
   const n = ($('#ed_pnm').value || '').trim();
-  const mr = ($('#ed_pmr').value || '').trim();
   const rtVal = $('#ed_prt').value;
   const rt = +rtVal;
   const cap = Math.max(1, Math.floor(+$('#ed_pcp').value || 1));
@@ -3044,10 +3039,11 @@ function saveEditProdModal(id) {
   if (rtVal === '' || isNaN(rt) || rt < 0) return toast('Please enter valid rate');
 
   const oldB = p.brand;
+  const oldN = p.name;
   const oldDesc = `${p.brand} ${p.name} (₹${p.rate}, ${p.cap}/cr)`;
   p.brand = b;
   p.name = n;
-  p.mr = mr || n;
+  if (!p.mr || p.mr === oldN) p.mr = n;
   p.rate = rt;
   p.cap = cap;
   if (S.snap) Object.keys(S.snap).forEach(dt => { if (S.snap[dt]) S.snap[dt][p.id] = rt; });
