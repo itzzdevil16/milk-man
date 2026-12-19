@@ -2179,7 +2179,7 @@ function pReg() {
   const cols = groups.flatMap(g => g.cols.map((c, ci) => ({ ...c, isBrandStart: ci === 0 })));
   const P = cols.map(c => c.p);
   let h = `<h1>Daily Register</h1><p class="sub">Retailers × milk brands (Cow & Buffalo/FC columns) with crate tracking. Quantities automatically advance the Monthly Excel ledger row-by-row.</p>
-<div class="bar"><label>Business date<input type="date" id="dt" value="${D}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}${regPill()}<button class="s" onclick="openMilkBrandsModal()" title="Edit milk brands & rates" style="font-weight:600">✏️ Edit Brands</button><button class="s" onclick="openBatchZeroModal()" title="View & manage bag delivery retailers">🎒 Bag Retailers</button><button onclick="copyReg()">Copy CSV</button><button onclick="exportRegXLSX()">⬇ Download Register (.xlsx)</button><button onclick="window.print()">Print</button></div>
+<div class="bar"><label>Business date<input type="date" id="dt" value="${D}" onchange="setMasterDate(this.value)"></label>${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}${regPill()}<button onclick="copyReg()">Copy CSV</button><button onclick="exportRegXLSX()">⬇ Download Register (.xlsx)</button><button onclick="window.print()">Print</button></div>
 <div class="tw"><table class="reg" id="reg"><thead><tr><th class="st" rowspan="2">Retailer</th>${groups.map(g => `<th colspan="${g.cols.length}" class="brand-hd"><div style="display:inline-flex;align-items:center;justify-content:center;gap:6px"><span>${esc(g.brand)}</span><button type="button" class="s" style="padding:1px 6px;font-size:11px;line-height:1.2" data-brand="${esc(g.brand)}" onclick="openAddBrandProdModal(this.dataset.brand)" title="Add product to ${esc(g.brand)}">+</button></div></th>`).join('')}<th rowspan="2" class="g" style="text-align:right;vertical-align:middle" title="Total milk amount in Rupees">Total ₹<br><span style="font-size:10px;font-weight:normal">(एकूण रु.)</span></th><th colspan="4" class="g" style="letter-spacing:0.3px">Total Crates <span style="font-size:11px;font-weight:normal;opacity:0.9;margin-left:4px">( Prev + Given − Returned = Total )</span></th></tr><tr>${cols.map(c => {
     const p = c.p;
     const cls = c.isBrandStart ? 'brand-sep reg-col-edit' : 'reg-col-edit';
@@ -2923,6 +2923,20 @@ function openRetailerRatesModal(rId) {
     go();
     toast(`Pricing updated for ${RT(rid).name}!`);
   };
+
+  const rateInputs = Array.from(d.querySelectorAll('input[id^="ret_rate_"]'));
+  rateInputs.forEach((inp, idx) => {
+    inp.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const next = rateInputs[idx + 1];
+        if (next) {
+          next.focus();
+          next.select();
+        }
+      }
+    });
+  });
 
   d.showModal();
 }
