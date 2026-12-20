@@ -83,51 +83,32 @@ function seed() {
   ];
 
   const customers = [
-    { id: 'R101', name: 'प्रवीण कदम (Pravin Kadam)', route: 'Kothrud', mob: '9822011223', prevOut: 199587 },
-    { id: 'R102', name: 'ओवी गायकवाड (Ovi Gaikwad)', route: 'Hadapsar', mob: '9822044556', prevOut: 75520 },
-    { id: 'R103', name: 'प्रफुल (Praful Dairy)', route: 'Baner', mob: '9822077889', prevOut: 346188 },
-    { id: 'R104', name: 'आबा तिखे (Aaba Tikhe)', route: 'Wakad', mob: '9822099001', prevOut: 184300 },
-    { id: 'R105', name: 'विनोद बिरादार (Vinod Biradar)', route: 'Hadapsar', mob: '9822022334', prevOut: 259475 },
-    { id: 'R106', name: 'तुनतुने (Tuntune)', route: 'Kothrud', mob: '9822055667', prevOut: 85394 },
-    { id: 'R107', name: 'सुनील ठानगे (Sunil Thange)', route: 'Baner', mob: '9822088990', prevOut: 264961 },
-    { id: 'R108', name: 'ठाकूर मामा (Thakur Mama)', route: 'Wakad', mob: '9822011002', prevOut: 72630 },
+    { id: 'R101', name: 'प्रवीण कदम (Pravin Kadam)', route: 'Kothrud', mob: '9822011223', prevOut: 0 },
+    { id: 'R102', name: 'ओवी गायकवाड (Ovi Gaikwad)', route: 'Hadapsar', mob: '9822044556', prevOut: 0 },
+    { id: 'R103', name: 'प्रफुल (Praful Dairy)', route: 'Baner', mob: '9822077889', prevOut: 0 },
+    { id: 'R104', name: 'आबा तिखे (Aaba Tikhe)', route: 'Wakad', mob: '9822099001', prevOut: 0 },
+    { id: 'R105', name: 'विनोद बिरादार (Vinod Biradar)', route: 'Hadapsar', mob: '9822022334', prevOut: 0 },
+    { id: 'R106', name: 'तुनतुने (Tuntune)', route: 'Kothrud', mob: '9822055667', prevOut: 0 },
+    { id: 'R107', name: 'सुनील ठानगे (Sunil Thange)', route: 'Baner', mob: '9822088990', prevOut: 0 },
+    { id: 'R108', name: 'ठाकूर मामा (Thakur Mama)', route: 'Wakad', mob: '9822011002', prevOut: 0 },
     { id: 'R109', name: 'आप्पा बराटे (Appa Barate)', route: 'Kothrud', mob: '9822033445', prevOut: 0 },
-    { id: 'R110', name: 'संतोष आव्हाळे (Santosh Awhale)', route: 'Hadapsar', mob: '9822066778', prevOut: 47750 },
+    { id: 'R110', name: 'संतोष आव्हाळे (Santosh Awhale)', route: 'Hadapsar', mob: '9822066778', prevOut: 0 },
     { id: 'R111', name: 'तरटे (Tarte)', route: 'Baner', mob: '9822099112', prevOut: 0 },
     { id: 'R112', name: 'आतिश दिवेकर (Aatish Divekar)', route: 'Wakad', mob: '9822022446', prevOut: 0 },
-    { id: 'R113', name: 'अरुण/दिलीप-झेन सर कंपनी', route: 'Kothrud', mob: '9822055779', prevOut: 150745 }
+    { id: 'R113', name: 'अरुण/दिलीप-झेन सर कंपनी', route: 'Kothrud', mob: '9822055779', prevOut: 0 }
   ];
 
   const ret = customers.map(c => ({
     ...c,
-    open: { Gokul: 10, Chitale: 8, Amul: 4, Shivanand: 2 }
+    open: { Gokul: 0, Chitale: 0, Amul: 0, Shivanand: 0 }
   }));
 
   const o = {};
-  o[TODAY] = {
-    R101: { gf: 477, gc: 30, cf: 105, cc: 171.5, ss: 31, ns: 20, nd2: 12, gt: 10, ag: 30 },
-    R102: { gf: 380, gc: 50 },
-    R103: { cf: 204, cc: 300 },
-    R104: { cf: 144, cc: 168 },
-    R105: { cf: 168, cc: 312 },
-    R106: { cf: 132 },
-    R107: { cf: 204, cc: 168 },
-    R108: { cf: 180, cc: 240 }
-  };
 
   const tx = [];
   let id = 1;
-  ret.forEach(r => {
-    BR.forEach(b => {
-      tx.push({ id: id++, date: TODAY, r: r.id, b, iss: 4, ret: 2, cap: 12, src: 'register', void: 0 });
-    });
-  });
 
-  const pay = [
-    { id: id++, date: TODAY, r: 'R101', amt: 22000, m: 'Cash', ref: 'Cash hand', al: 'Account', void: 0 },
-    { id: id++, date: TODAY, r: 'R102', amt: 27770, m: 'Online', ref: 'UPI-481920', al: 'Account', void: 0 },
-    { id: id++, date: TODAY, r: 'R103', amt: 50160, m: 'Cash', ref: 'Cash hand', al: 'Account', void: 0 }
-  ];
+  const pay = [];
 
   return {
     prod,
