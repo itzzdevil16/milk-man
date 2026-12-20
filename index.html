@@ -1014,8 +1014,14 @@ const rate = (p, d, r) => {
     if (!isNaN(cr) && cr >= 0) return cr;
   }
   const prodObj = S.prod ? S.prod.find(x => x.id === pid) : null;
-  if (prodObj && prodObj.rate != null) return prodObj.rate;
-  if (p && p.rate != null) return p.rate;
+  if (prodObj && prodObj.rate != null && prodObj.rate !== '') {
+    const pr = +prodObj.rate;
+    if (!isNaN(pr) && pr >= 0) return pr;
+  }
+  if (p && p.rate != null && p.rate !== '') {
+    const pr = +p.rate;
+    if (!isNaN(pr) && pr >= 0) return pr;
+  }
   return 0;
 }, line = (r, d) => getOrderedProds().map(p => ({ p, q: ((S.orders[d] || {})[r] || {})[p.id] || 0, rt: rate(p, d, r) })).filter(x => x.q), billed = (r, d) => line(r, d).reduce((a, x) => a + x.q * x.rt, 0), paid = (r, d) => S.pay.filter(x => x.r == r && !x.void && (!d || x.date == d)).reduce((a, x) => a + x.amt, 0), allb = r => Object.keys(S.orders).reduce((a, d) => a + billed(r, d), 0), outst = r => (RT(r).prevOut || 0) + allb(r) - paid(r), fb = n => n < 0 ? '<span class="pill a">Advance ' + inr(-n) + '</span>' : inr(n), fin = () => S.fin[D] || 'Open', regPill = () => `<span class="pill ${fin() == 'Finalized' ? 'r' : ''}">Register: ${fin()}</span>`, pn = id => { const p = S.prod.find(x => x.id == id); return p ? p.brand + ' ' + p.name : id; }, held = r => balTot(r, TODAY, 1), inv = (r, d) => S.cfg.pre + '-' + d.replace(/-/g, '') + '-' + r;
 
@@ -2150,6 +2156,7 @@ function openMilkBrandsModal() {
             log('Rate changed', `${p.brand} ${p.name}: ₹${p.rate} → ₹${newRt}`);
             p.rate = newRt;
             if (S.snap) Object.keys(S.snap).forEach(dt => { if (S.snap[dt]) S.snap[dt][p.id] = newRt; });
+            syncBillEditsRates(p.id, null);
           }
         }
         if (capVal !== '') {
@@ -2524,11 +2531,12 @@ function pReq() {
   let totBagPouches = 0;
   const reqProds = getOrderedProds().filter(p => p.isActive !== false || S.ret.some(r => (ord(r.id, p.id) || 0) > 0));
   const R = reqProds.map(p => {
-    let tCrate = 0, tBag = 0, retCount = 0;
+    let tCrate = 0, tBag = 0, retCount = 0, val = 0;
     S.ret.forEach(r => {
       const q = ord(r.id, p.id) || 0;
       if (q > 0) {
         retCount++;
+        val += q * rate(p, D, r.id);
         if (isBagRetailer(r, D)) {
           tBag += q;
           bagNames.add(r.name);
@@ -2540,7 +2548,7 @@ function pReq() {
     const t = tCrate + tBag;
     totBagPouches += tBag;
     const crStr = formatReqCrates(tCrate, tBag, p.cap);
-    return [p.brand, p.name, t, retCount, p.cap, crStr, inr(t * rate(p, D)), t * rate(p, D), tCrate, tBag];
+    return [p.brand, p.name, t, retCount, p.cap, crStr, inr(val), val, tCrate, tBag];
   }), V = R.map(r => r.slice(0, 7));
   csv(['Brand', 'Product', 'Pouches', 'Retailers', 'Per crate', 'Crates Required', 'Value'], V);
   const totPouches = R.reduce((a, r) => a + r[2], 0);
@@ -2571,7 +2579,37 @@ function reopen() {
 
 function pRet() {
   const q = RQ.toLowerCase();
-  return `<h1>Retailers</h1><div class="bar"><label>Search<input value="${esc(RQ)}" onchange="RQ=this.value;go()" placeholder="name, route, ID"></label></div><div class="box"><b>Add retailer</b><div class="bar" style="margin-top:6px"><label>Shop name<input id="an"></label><label>Route<input id="ar" style="width:100px"></label><label>Mobile<input id="am" style="width:110px"></label><label>Opening balance ₹<input id="ab" type="number" value="0" style="width:100px"></label><button class="p" onclick="addRet()">Add</button></div></div>` + T(['ID', 'Shop', 'Route', 'Mobile', 'Outstanding', 'Crates held', 'Action'], S.ret.filter(r => (r.name + r.id + r.route + (r.mob || '')).toLowerCase().includes(q)).map(r => [r.id, esc(r.name), r.route, r.mob || '–', fb(outst(r.id)), held(r.id), `<button class="s" onclick="editRet('${r.id}')">Edit</button> <button class="s" onclick="openRetailerRatesModal('${r.id}')" title="Custom milk rates for this retailer" style="margin-left:4px">💰 Rates</button>`]), 4);
+  const totalRet = S.ret.length;
+  return `<h1>Retailers</h1><div class="bar"><label>Search<input value="${esc(RQ)}" onchange="RQ=this.value;go()" placeholder="name, route, ID"></label></div><div class="box"><b>Add retailer</b><div class="bar" style="margin-top:6px"><label>Shop name<input id="an"></label><label>Route<input id="ar" style="width:100px"></label><label>Mobile<input id="am" style="width:110px"></label><label>Opening balance ₹<input id="ab" type="number" value="0" style="width:100px"></label><button class="p" onclick="addRet()">Add</button></div></div>` + T(['Sr. No.', 'ID', 'Shop', 'Route', 'Mobile', 'Outstanding', 'Crates held', 'Action'], S.ret.filter(r => (r.name + r.id + r.route + (r.mob || '')).toLowerCase().includes(q)).map(r => {
+    const idx = S.ret.indexOf(r);
+    const srCell = `<div style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
+      <input type="number" min="1" max="${totalRet}" value="${idx + 1}" data-rid="${esc(r.id)}" onchange="setRetailerSerial(this.dataset.rid, this.value)" style="width:54px;padding:3px 6px;text-align:center;font-weight:700" title="Set serial number for ${esc(r.name)}">
+      ${idx > 0 ? `<button type="button" class="s" data-rid="${esc(r.id)}" onclick="moveRetailerOrder(this.dataset.rid, -1)" title="Move Up">▲</button>` : ''}
+      ${idx < totalRet - 1 ? `<button type="button" class="s" data-rid="${esc(r.id)}" onclick="moveRetailerOrder(this.dataset.rid, 1)" title="Move Down">▼</button>` : ''}
+    </div>`;
+    return [srCell, r.id, esc(r.name), r.route, r.mob || '–', fb(outst(r.id)), held(r.id), `<button class="s" onclick="editRet('${r.id}')">Edit</button> <button class="s" onclick="openRetailerRatesModal('${r.id}')" title="Custom milk rates for this retailer" style="margin-left:4px">💰 Rates</button>`];
+  }), 5);
+}
+
+function setRetailerSerial(rid, newPos) {
+  const curIdx = S.ret.findIndex(x => x.id === rid);
+  if (curIdx === -1) return;
+  const num = parseInt(newPos, 10);
+  if (isNaN(num)) { go(); return; }
+  const targetIdx = Math.max(0, Math.min(S.ret.length - 1, num - 1));
+  if (targetIdx === curIdx) { go(); return; }
+  const [moved] = S.ret.splice(curIdx, 1);
+  S.ret.splice(targetIdx, 0, moved);
+  log('Retailer order changed', `${moved.name} moved to serial #${targetIdx + 1}`);
+  save();
+  go();
+  toast(`✅ ${moved.name} moved to Serial #${targetIdx + 1}`);
+}
+
+function moveRetailerOrder(rid, dir) {
+  const curIdx = S.ret.findIndex(x => x.id === rid);
+  if (curIdx === -1) return;
+  setRetailerSerial(rid, curIdx + 1 + dir);
 }
 
 function editRet(id) {
@@ -2918,6 +2956,7 @@ function openRetailerRatesModal(rId) {
       delete S.retRates[rid];
       log('Retailer pricing reset', `${RT(rid).name}: reverted to normal rates`);
     }
+    syncBillEditsRates(null, rid);
     save();
     $('#dlg').close();
     go();
@@ -2985,6 +3024,7 @@ function setRate(id, v) {
   log('Rate changed', `${p.brand} ${p.name}: ₹${p.rate} → ₹${n}`);
   p.rate = n;
   if (S.snap) Object.keys(S.snap).forEach(dt => { if (S.snap[dt]) S.snap[dt][p.id] = n; });
+  syncBillEditsRates(p.id, null);
   save();
   toast('Rate updated');
 }
@@ -3047,6 +3087,7 @@ function saveEditProdModal(id) {
   p.rate = rt;
   p.cap = cap;
   if (S.snap) Object.keys(S.snap).forEach(dt => { if (S.snap[dt]) S.snap[dt][p.id] = rt; });
+  syncBillEditsRates(p.id, null);
   ensureRegBrand(b);
   if ((oldB || '').toLowerCase() !== b.toLowerCase()) cleanupEmptyRegBrand(oldB);
   log('Product edited', `${oldDesc} → ${b} ${n} (₹${rt}, ${cap}/cr)`);
@@ -3245,14 +3286,14 @@ function showRc(id) {
 function pRep() {
   const O = [['req', 'Daily product-wise requirement'], ['ro', 'Retailer-wise orders'], ['sal', 'Sales & invoices'], ['col', 'Collections'], ['out', 'Retailer outstanding'], ['led', 'Account ledgers'], ['cr', 'Retailer crate balances'], ['rec', 'Reconciliation']];
   let h, r, l = 1;
-  const R = S.ret, P = getOrderedProds().filter(p => p.isActive !== false || R.some(r => (ord(r.id, p.id) || 0) > 0)), tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0);
+  const R = S.ret, P = getOrderedProds().filter(p => p.isActive !== false || R.some(r => (ord(r.id, p.id) || 0) > 0)), tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0), tpVal = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0) * rate(p, D, x.id), 0);
   const tpCrate = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? 0 : (ord(x.id, p.id) || 0)), 0);
   const tpBag = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? (ord(x.id, p.id) || 0) : 0), 0);
   if (RPT == 'req') {
     h = ['Brand', 'Product', 'Pouches', 'Crates + loose', 'Value'];
     r = P.map(p => {
       const crStr = formatReqCrates(tpCrate(p), tpBag(p), p.cap);
-      return [p.brand, p.name, tp(p), crStr, inr(tp(p) * rate(p, D))];
+      return [p.brand, p.name, tp(p), crStr, inr(tpVal(p))];
     });
     l = 2;
   } else if (RPT == 'ro') {
@@ -3276,9 +3317,9 @@ function pRep() {
     h = ['Retailer', 'Total Crates'];
     r = R.map(x => [x.name, balTot(x.id, D, 1)]);
   } else {
-    const a = R.reduce((s, x) => s + P.reduce((y, p) => y + (ord(x.id, p.id) || 0), 0), 0), b = P.reduce((s, p) => s + tp(p), 0), i = R.reduce((s, x) => s + billed(x.id, D), 0), v = P.reduce((s, p) => s + tp(p) * rate(p, D), 0), o = R.reduce((s, x) => s + (x.prevOut || 0), 0), p2 = R.reduce((s, x) => s + paid(x.id), 0), c = R.reduce((s, x) => s + outst(x.id), 0), ab = R.reduce((s, x) => s + allb(x.id), 0);
+    const a = R.reduce((s, x) => s + P.reduce((y, p) => y + (ord(x.id, p.id) || 0), 0), 0), b = P.reduce((s, p) => s + tp(p), 0), i = R.reduce((s, x) => s + billed(x.id, D), 0), v = P.reduce((s, p) => s + tpVal(p), 0), o = R.reduce((s, x) => s + (x.prevOut || 0), 0), p2 = R.reduce((s, x) => s + paid(x.id), 0), c = R.reduce((s, x) => s + outst(x.id), 0), ab = R.reduce((s, x) => s + allb(x.id), 0);
     h = ['Check', 'Left', 'Right', 'Result'];
-    r = [['Retailer orders = product totals', a, b, a == b ? '✓' : '✗'], ['Invoices = requirement value (today)', inr(i), inr(v), i == v ? '✓' : '✗'], ['Closing = opening + bills − payments', inr(c), inr(o + ab - p2), c == o + ab - p2 ? '✓' : '✗']];
+    r = [['Retailer orders = product totals', a, b, a == b ? '✓' : '✗'], ['Invoices = requirement value (today)', inr(i), inr(v), Math.abs(i - v) < 0.01 ? '✓' : '✗'], ['Closing = opening + bills − payments', inr(c), inr(o + ab - p2), Math.abs(c - (o + ab - p2)) < 0.01 ? '✓' : '✗']];
     l = 1;
   }
   csv(h, r);
@@ -3896,6 +3937,57 @@ function findProdForBillItemName(name) {
   return list.find(p => billProdName(p).toLowerCase() === key || (p.brand + ' ' + p.name).toLowerCase() === key) || null;
 }
 
+function resolveBillItemProduct(it) {
+  if (!it) return null;
+  if (it.pid) {
+    const byId = (S.prod || []).find(x => x.id === it.pid);
+    if (byId) return byId;
+  }
+  return findProdForBillItemName(it.name);
+}
+
+function syncBillEditsRates(targetPid = null, targetRid = null) {
+  if (!S.billEdits || typeof S.billEdits !== 'object') return;
+  Object.keys(S.billEdits).forEach(d => {
+    const dayMap = S.billEdits[d];
+    if (!dayMap || typeof dayMap !== 'object') return;
+    Object.keys(dayMap).forEach(rid => {
+      if (targetRid && rid !== targetRid) return;
+      const ed = dayMap[rid];
+      if (!ed || typeof ed !== 'object') return;
+      let touchedItem = false;
+      if (Array.isArray(ed.items)) {
+        ed.items.forEach(it => {
+          const p = resolveBillItemProduct(it);
+          if (!p) return;
+          if (!it.pid) it.pid = p.id;
+          if (targetPid && p.id !== targetPid) return;
+          const newRt = rate(p, d, rid);
+          it.rate = newRt;
+          delete it.rateManual;
+          if (it.net !== '' && it.net != null) {
+            it.amt = +((+it.net || 0) * newRt).toFixed(1);
+          } else if (it.qty !== '' && it.qty != null) {
+            const netQ = Math.max(0, (+it.qty || 0) - (+it.ret || 0));
+            it.net = netQ;
+            it.amt = +(netQ * newRt).toFixed(1);
+          }
+          touchedItem = true;
+        });
+        if (touchedItem) delete ed.todayAmtManual;
+        if (!ed.todayAmtManual) {
+          ed.todayAmt = ed.items.reduce((a, x) => a + (+x.amt || 0), 0);
+        }
+      }
+      if (!ed.prManual) {
+        ed.pr = coR(rid, addD(d, -1));
+      }
+      ed.totDue = (+ed.pr || 0) + (+ed.todayAmt || 0);
+      ed.closeDue = ed.totDue - (+ed.ca || 0) - (+ed.on || 0);
+    });
+  });
+}
+
 function syncBillEditFromRegister(rid, d = D, changedPid = null) {
   if (!S.billEdits || !S.billEdits[d] || !S.billEdits[d][rid]) return;
   const ed = S.billEdits[d][rid];
@@ -3916,10 +4008,11 @@ function syncBillEditFromRegister(rid, d = D, changedPid = null) {
         const row = ed.items[matchIdx];
         row.pid = changedPid;
         const retQ = +row.ret || 0;
-        const rt = (row.rate !== '' && row.rate != null) ? (+row.rate || 0) : (p ? rate(p, d, rid) : 0);
+        const rt = p ? rate(p, d, rid) : ((row.rate !== '' && row.rate != null) ? (+row.rate || 0) : 0);
         row.net = +q;
         row.qty = +((+q) + retQ).toFixed(2);
         row.rate = rt;
+        delete row.rateManual;
         row.amt = +(row.net * rt).toFixed(1);
       } else if (p) {
         const rt = rate(p, d, rid);
@@ -3941,7 +4034,9 @@ function syncBillEditFromRegister(rid, d = D, changedPid = null) {
   ed.tc = xTot.o + xTot.iss;
   ed.bc = xTot.o + xTot.iss - xTot.rt;
 
-  ed.todayAmt = ed.items.reduce((a, x) => a + (+x.amt || 0), 0);
+  if (changedPid) delete ed.todayAmtManual;
+  if (!ed.todayAmtManual) ed.todayAmt = ed.items.reduce((a, x) => a + (+x.amt || 0), 0);
+  if (!ed.prManual) ed.pr = coR(rid, addD(d, -1));
   ed.totDue = (+ed.pr || 0) + ed.todayAmt;
   ed.closeDue = ed.totDue - (+ed.ca || 0) - (+ed.on || 0);
 }
@@ -3982,6 +4077,35 @@ function getBillData(rid, d) {
   const auto = buildAutoBillData(rid, d);
   const ed = (S.billEdits && S.billEdits[d] && S.billEdits[d][rid]) ? S.billEdits[d][rid] : null;
   if (!ed) return { ...auto, isEdited: false };
+  const items = Array.isArray(ed.items)
+    ? ed.items.map(x => {
+        const it = { ...x };
+        if (!it.rateManual) {
+          const p = resolveBillItemProduct(it);
+          if (p) {
+            if (!it.pid) it.pid = p.id;
+            const liveRate = rate(p, d, rid);
+            if (+it.rate !== liveRate) {
+              it.rate = liveRate;
+              if (it.net !== '' && it.net != null) {
+                it.amt = +((+it.net || 0) * liveRate).toFixed(1);
+              } else if (it.qty !== '' && it.qty != null) {
+                const netQ = Math.max(0, (+it.qty || 0) - (+it.ret || 0));
+                it.net = netQ;
+                it.amt = +(netQ * liveRate).toFixed(1);
+              }
+            }
+          }
+        }
+        return it;
+      })
+    : auto.items;
+  const todayAmt = ed.todayAmtManual ? (+ed.todayAmt || 0) : items.reduce((a, x) => a + (+x.amt || 0), 0);
+  const pr = ed.prManual ? (+ed.pr || 0) : auto.pr;
+  const ca = (+ed.ca || 0);
+  const on = (+ed.on || 0);
+  const totDue = pr + todayAmt;
+  const closeDue = totDue - ca - on;
   return {
     ...auto,
     ...ed,
@@ -3989,7 +4113,11 @@ function getBillData(rid, d) {
     customerName: auto.customerName,
     dateStr: auto.dateStr,
     dayStr: auto.dayStr,
-    items: Array.isArray(ed.items) ? ed.items.map(x => ({ ...x })) : auto.items,
+    items,
+    todayAmt,
+    pr,
+    totDue,
+    closeDue,
     isEdited: true
   };
 }
@@ -4319,6 +4447,7 @@ function openEditBillModal(rid, d) {
       const matchedRate = mp ? rate(mp, d, rid) : prodRateByLabel[(val || '').trim().toLowerCase()];
       if (matchedRate !== undefined && (it.rate === '' || it.rate == null || +it.rate === 0 || (mp && prevPid !== mp.id))) {
         it.rate = matchedRate;
+        delete it.rateManual;
         const rEl = document.getElementById('eb_rate_' + idx);
         if (rEl) rEl.value = matchedRate;
         if (it.net !== '' && it.net != null) {
@@ -4326,6 +4455,7 @@ function openEditBillModal(rid, d) {
           const aEl = document.getElementById('eb_amt_' + idx);
           if (aEl) aEl.value = it.amt;
         }
+        delete draft.todayAmtManual;
         draft.todayAmt = draft.items.reduce((a, x) => a + (+x.amt || 0), 0);
         draft.totDue = (+draft.pr || 0) + draft.todayAmt;
         draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
@@ -4343,6 +4473,7 @@ function openEditBillModal(rid, d) {
       if (aEl) aEl.value = it.amt;
     } else if (field === 'net' || field === 'rate') {
       it[field] = val === '' ? '' : +val;
+      if (field === 'rate') it.rateManual = val !== '';
       it.amt = +((+it.net || 0) * (+it.rate || 0)).toFixed(1);
       const aEl = document.getElementById('eb_amt_' + idx);
       if (aEl) aEl.value = it.amt;
@@ -4350,6 +4481,7 @@ function openEditBillModal(rid, d) {
       it.amt = val === '' ? '' : +val;
     }
     if (field !== 'name') {
+      delete draft.todayAmtManual;
       draft.todayAmt = draft.items.reduce((a, x) => a + (+x.amt || 0), 0);
       draft.totDue = (+draft.pr || 0) + draft.todayAmt;
       draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
@@ -4360,10 +4492,12 @@ function openEditBillModal(rid, d) {
   window.ebSummaryChange = (field, val) => {
     const num = val === '' ? 0 : +val;
     if (field === 'todayAmt') {
+      draft.todayAmtManual = true;
       draft.todayAmt = num;
       draft.totDue = (+draft.pr || 0) + draft.todayAmt;
       draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
     } else if (field === 'pr') {
+      draft.prManual = true;
       draft.pr = num;
       draft.totDue = draft.pr + (+draft.todayAmt || 0);
       draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
@@ -4400,6 +4534,7 @@ function openEditBillModal(rid, d) {
 
   window.ebRemoveRow = (idx) => {
     draft.items.splice(idx, 1);
+    delete draft.todayAmtManual;
     draft.todayAmt = draft.items.reduce((a, x) => a + (+x.amt || 0), 0);
     draft.totDue = (+draft.pr || 0) + draft.todayAmt;
     draft.closeDue = draft.totDue - (+draft.ca || 0) - (+draft.on || 0);
@@ -4482,6 +4617,8 @@ function openEditBillModal(rid, d) {
       rc: +draft.rc || 0,
       bc: +draft.bc || 0,
       pr: +draft.pr || 0,
+      prManual: !!draft.prManual,
+      todayAmtManual: !!draft.todayAmtManual,
       totDue: +draft.totDue || 0,
       ca: +draft.ca || 0,
       on: +draft.on || 0,
