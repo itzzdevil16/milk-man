@@ -925,8 +925,20 @@ const toast = m => {
 };
 
 // ---- Business calculations ----
-function activeProds() { return (S.prod || []).filter(p => p.isActive !== false && p.is_active !== false); }
-const act = () => S.tx.filter(t => !t.void), RT = id => S.ret.find(r => r.id == id) || { name: id, route: '', open: {}, prevOut: 0 }, brandCap = b => { const p = activeProds().find(p => p.brand == b) || S.prod.find(p => p.brand == b); return p ? p.cap : 12; };
+const monthOf = d => (d || (typeof D !== 'undefined' ? D : TODAY) || TODAY).slice(0, 7);
+function isEntityVisibleInMonth(item, monthStr) {
+  if (!item) return false;
+  const m = monthOf(monthStr);
+  if (item.deletedMonth) return m <= item.deletedMonth;
+  return item.isActive !== false && item.is_active !== false;
+}
+function isEntityScheduledDelete(item, monthStr) {
+  if (!item || !item.deletedMonth) return false;
+  return monthOf(monthStr) <= item.deletedMonth;
+}
+function activeProds(monthStr = D) { return (S.prod || []).filter(p => isEntityVisibleInMonth(p, monthStr)); }
+function activeRets(monthStr = D) { return (S.ret || []).filter(r => isEntityVisibleInMonth(r, monthStr)); }
+const act = () => S.tx.filter(t => !t.void), RT = id => S.ret.find(r => r.id == id) || { name: id, route: '', open: {}, prevOut: 0 }, brandCap = b => { const p = activeProds(D).find(p => p.brand == b) || S.prod.find(p => p.brand == b); return p ? p.cap : 12; };
 const bal = (r, b, d, inc) => { const rt = RT(r); return (rt.open && rt.open[b] || 0) + act().filter(t => t.r == r && t.b == b && (inc ? t.date <= d : t.date < d)).reduce((a, t) => a + t.iss - t.ret, 0); };
 const day = (r, b, d) => { const T = act().filter(t => t.r == r && t.b == b && t.date == d), iss = sum(T, 'iss'), rt = sum(T, 'ret'), o = bal(r, b, d); return { o, iss, rt, c: o + iss - rt }; };
 const balTot = (r, d, inc) => { const rt = RT(r); const openTot = rt.openTot != null ? rt.openTot : (rt.open ? Object.values(rt.open).reduce((a, b) => a + (+b || 0), 0) : 0); return openTot + act().filter(t => t.r == r && (inc ? t.date <= d : t.date < d)).reduce((a, t) => a + (+t.iss || 0) - (+t.ret || 0), 0); };
@@ -945,7 +957,7 @@ const reqCrates = (r, d) => {
 };
 function syncAutoCrates(d = D) {
   if (!S.orders[d]) return;
-  S.ret.forEach(r => {
+  activeRets(d).forEach(r => {
     if (r.noCrates) return;
     const q = reqCrates(r.id, d);
     if (q > 0) {
@@ -1019,7 +1031,7 @@ function rows() {
 
 function alerts() {
   const out = [];
-  S.ret.forEach(r => {
+  activeRets(D).forEach(r => {
     const c = balTot(r.id, D, 1), T = act().filter(t => t.r == r.id), lr = T.filter(t => t.ret > 0).map(t => t.date).sort().pop(), li = T.filter(t => t.iss > 0).map(t => t.date).sort()[0], since = lr || li, dd = since ? Math.round((new Date(D) - new Date(since)) / 864e5) : 0, f = [];
     if (c >= S.cfg.hi) f.push('High balance');
     if (c > 0 && since && dd >= S.cfg.days) f.push('No return for ' + dd + ' days');
@@ -1250,17 +1262,18 @@ const nav = p => { page = p; RS = ''; go(); };
 // ---- Dashboard ----
 function pDash() {
   syncAutoCrates(D);
+  const dashRets = activeRets(D);
   const pd = S.pay.filter(x => x.date == D && !x.void), cash = pd.filter(x => x.m == 'Cash').reduce((a, x) => a + x.amt, 0), on = pd.reduce((a, x) => a + x.amt, 0) - cash;
-  const billedSales = inr(S.ret.reduce((a, r) => a + billed(r.id, D), 0));
-  const tot = S.ret.reduce((a, r) => a + balTot(r.id, D, 1), 0), iss = sum(act().filter(t => t.date == D), 'iss'), rt = sum(act().filter(t => t.date == D), 'ret');
+  const billedSales = inr(dashRets.reduce((a, r) => a + billed(r.id, D), 0));
+  const tot = dashRets.reduce((a, r) => a + balTot(r.id, D, 1), 0), iss = sum(act().filter(t => t.date == D), 'iss'), rt = sum(act().filter(t => t.date == D), 'ret');
   
   let totPouches = 0, totBagPouches = 0, totCratePouches = 0;
   const activeProducts = [];
   const bagRetailerNames = new Set();
 
-  getOrderedProds().forEach(p => {
+  getOrderedProds(S.prod, D).filter(p => isEntityVisibleInMonth(p, D) || dashRets.some(r => (((S.orders[D] || {})[r.id] || {})[p.id] || 0) > 0)).forEach(p => {
     let qCrate = 0, qBag = 0;
-    S.ret.forEach(r => {
+    dashRets.forEach(r => {
       const q = ((S.orders[D] || {})[r.id] || {})[p.id] || 0;
       if (q > 0) {
         if (isBagRetailer(r, D)) {
@@ -1346,7 +1359,7 @@ function showUnreturnedCrates() {
   d.style.width = '96%';
 
   const renderTable = (q = '') => {
-    const list = S.ret.map(r => {
+    const list = activeRets(D).map(r => {
       const sum = balTot(r.id, D, 1);
       return { r, sum };
     }).filter(x => x.sum > 0 && (x.r.name + (x.r.mob || '')).toLowerCase().includes(q.toLowerCase()))
@@ -1387,8 +1400,8 @@ function showUnreturnedCrates() {
     ` : '<p class="note" style="padding:16px;text-align:center">No unreturned crates matching search.</p>';
   };
 
-  const totalHeld = S.ret.reduce((a, r) => a + balTot(r.id, D, 1), 0);
-  const totalRet = S.ret.filter(r => balTot(r.id, D, 1) > 0).length;
+  const totalHeld = activeRets(D).reduce((a, r) => a + balTot(r.id, D, 1), 0);
+  const totalRet = activeRets(D).filter(r => balTot(r.id, D, 1) > 0).length;
 
   d.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -1617,7 +1630,7 @@ function openBatchZeroModal() {
             </tr>
           </thead>
           <tbody>
-            ${S.ret.map(r => {
+            ${activeRets(D).map(r => {
               const x = dayTot(r.id, D);
               const isBagToday = r.noCrates || (x.iss === 0 && x.regTx && x.regTx.issManual);
               return `<tr class="batch_row" data-name="${esc(r.name).toLowerCase()} ${esc(r.route || '').toLowerCase()} ${r.id.toLowerCase()}">
@@ -1716,8 +1729,8 @@ function openBatchZeroModal() {
 }
 
 // ---- Daily Register & Milk Brands Management ----
-function getBrandProducts(brand, autoCreate = false) {
-  const prods = activeProds().filter(p => p.brand.toLowerCase() === brand.toLowerCase());
+function getBrandProducts(brand, autoCreate = false, monthStr = D) {
+  const prods = activeProds(monthStr).filter(p => p.brand.toLowerCase() === brand.toLowerCase());
   let cow = prods.find(p => /cow|काऊ|गाय|taaza|ताजा|tond|टोन्ड/i.test(p.name + ' ' + (p.mr || '') + ' ' + p.id));
   let fc = prods.find(p => /fc|full cream|फुल क्रीम|म्हैस|buff|gold|गोल्ड|spl|special|standard|स्टँडर्ड/i.test(p.name + ' ' + (p.mr || '') + ' ' + p.id));
 
@@ -1767,25 +1780,25 @@ function ensureRegBrand(brand) {
 function cleanupEmptyRegBrand(brand) {
   const b = (brand || '').trim();
   if (!b || !Array.isArray(S.regBrands) || S.regBrands.length <= 1) return;
-  const remaining = activeProds().some(x => (x.brand || '').toLowerCase() === b.toLowerCase());
+  const remaining = (S.prod || []).some(x => (x.isActive !== false || !!x.deletedMonth) && (x.brand || '').toLowerCase() === b.toLowerCase());
   if (!remaining) {
     const filtered = S.regBrands.filter(x => (x || '').toLowerCase() !== b.toLowerCase());
     if (filtered.length > 0) S.regBrands = filtered;
   }
 }
 
-function getBrandOrderedProducts(brand) {
+function getBrandOrderedProducts(brand, monthStr = D) {
   const bKey = (brand || '').trim().toLowerCase();
-  const prods = activeProds().filter(p => (p.brand || '').trim().toLowerCase() === bKey);
+  const prods = activeProds(monthStr).filter(p => (p.brand || '').trim().toLowerCase() === bKey);
   return prods.map(p => ({ p }));
 }
 
 function syncRegBrandsFromProds() {
-  const prods = activeProds();
+  const prods = (S.prod || []).filter(p => p.isActive !== false || !!p.deletedMonth);
   const existing = Array.isArray(S.regBrands) && S.regBrands.length ? S.regBrands : [...BR];
   const seen = new Set();
   const synced = [];
-  const pushIfActive = b => {
+  const pushIfPresent = b => {
     const clean = (b || '').trim();
     if (!clean) return;
     const key = clean.toLowerCase();
@@ -1794,19 +1807,24 @@ function syncRegBrandsFromProds() {
     seen.add(key);
     synced.push(clean);
   };
-  existing.forEach(pushIfActive);
-  prods.forEach(p => pushIfActive(p.brand));
+  existing.forEach(pushIfPresent);
+  prods.forEach(p => pushIfPresent(p.brand));
   S.regBrands = synced;
   return synced;
 }
 
-function getRegBrandGroups() {
-  const brands = syncRegBrandsFromProds();
-  return brands.map(b => ({ brand: b, cols: getBrandOrderedProducts(b) })).filter(g => g.cols.length > 0);
+function getOrderedBrandsForMonth(monthStr = D) {
+  const prods = activeProds(monthStr);
+  return syncRegBrandsFromProds().filter(b => prods.some(p => (p.brand || '').trim().toLowerCase() === b.toLowerCase()));
 }
 
-function getRegProds() {
-  return getRegBrandGroups().flatMap(g => g.cols.map(c => c.p));
+function getRegBrandGroups(monthStr = D) {
+  const brands = getOrderedBrandsForMonth(monthStr);
+  return brands.map(b => ({ brand: b, cols: getBrandOrderedProducts(b, monthStr) })).filter(g => g.cols.length > 0);
+}
+
+function getRegProds(monthStr = D) {
+  return getRegBrandGroups(monthStr).flatMap(g => g.cols.map(c => c.p));
 }
 
 function getOrderedProds(list = S.prod) {
@@ -2163,7 +2181,8 @@ function openMilkBrandsModal() {
 // ---- Daily Register ----
 function pReg() {
   syncAutoCrates(D);
-  const groups = getRegBrandGroups();
+  const regRets = activeRets(D);
+  const groups = getRegBrandGroups(D);
   const cols = groups.flatMap(g => g.cols.map((c, ci) => ({ ...c, isBrandStart: ci === 0 })));
   const P = cols.map(c => c.p);
   let h = `<h1>Daily Register</h1><p class="sub">Retailers × milk brands (Cow & Buffalo/FC columns) with crate tracking. Quantities automatically advance the Monthly Excel ledger row-by-row.</p>
@@ -2173,7 +2192,7 @@ function pReg() {
     const cls = c.isBrandStart ? 'brand-sep reg-col-edit' : 'reg-col-edit';
     return `<th class="${cls}" data-pid="${esc(p.id)}" onclick="openEditProdModal(this.dataset.pid)" title="Click to edit ${esc(p.brand)} - ${esc(p.name)} (${inr(rate(p, D))})">${esc(p.name)}<span class="reg-edit-ico" aria-hidden="true">✎</span></th>`;
   }).join('')}<th class="g" title="Crates retailer already had from yesterday" style="text-align:right">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th title="Crates delivered today with milk (type 0 if milk taken in bags)" style="text-align:right">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th title="Empty crates returned today" style="text-align:right">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th title="Total crates currently with retailer" style="text-align:right">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th></tr></thead><tbody>`;
-  S.ret.forEach((r, i) => {
+  regRets.forEach((r, i) => {
     h += `<tr><td class="st">${esc(r.name)}<small>${r.id} · ${r.route}</small></td>`;
     cols.forEach((col, j) => {
       const p = col.p;
@@ -2203,7 +2222,8 @@ function pReg() {
 function refresh() {
   const Tot = [0, 0, 0, 0];
   let totAmt = 0;
-  S.ret.forEach(r => {
+  const regRets = activeRets(D);
+  regRets.forEach(r => {
     const rowAmt = billed(r.id, D);
     totAmt += rowAmt;
     const amtEl = $('#amt_' + r.id);
@@ -2236,10 +2256,10 @@ function refresh() {
     }
     [x.o, x.iss, x.rt, x.c].forEach((v, i) => Tot[i] += v);
   });
-  const regProds = getRegProds();
+  const regProds = getRegProds(D);
   regProds.forEach(p => {
     let tCrate = 0, tBag = 0;
-    S.ret.forEach(r => {
+    regRets.forEach(r => {
       const q = ord(r.id, p.id) || 0;
       if (q > 0) {
         if (isBagRetailer(r, D)) tBag += q;
@@ -2339,10 +2359,10 @@ function copy(txt) {
 }
 
 function copyReg() {
-  const cols = getRegBrandGroups().flatMap(g => g.cols);
+  const cols = getRegBrandGroups(D).flatMap(g => g.cols);
   const P = cols.map(c => c.p);
   const L = [['Retailer', ...cols.map(c => c.p.brand + ' ' + c.p.name), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'].join(',')];
-  S.ret.forEach(r => {
+  activeRets(D).forEach(r => {
     const x = dayTot(r.id, D);
     L.push([`"${r.name}"`, ...P.map(p => ord(r.id, p.id) ?? ''), x.o, x.iss, x.rt, x.c].join(','));
   });
@@ -2350,12 +2370,12 @@ function copyReg() {
 }
 
 function exportRegXLSX() {
-  const cols = getRegBrandGroups().flatMap(g => g.cols);
+  const cols = getRegBrandGroups(D).flatMap(g => g.cols);
   const P = cols.map(c => c.p);
   const rows = [];
   const h1 = ['Retailer', ...cols.map(c => c.p.brand + ' ' + c.p.name), 'Crates Opening', 'Crates Issued', 'Crates Returned', 'Crates Closing'];
   rows.push(h1);
-  S.ret.forEach(r => {
+  activeRets(D).forEach(r => {
     const row = [r.name];
     P.forEach(p => row.push(ord(r.id, p.id) ?? ''));
     const x = dayTot(r.id, D);
@@ -2373,20 +2393,22 @@ function pCrate() {
 }
 function tBal() {
   const A = alerts();
-  const totHeld = S.ret.reduce((a, r) => a + balTot(r.id, D, 1), 0);
+  const balRets = activeRets(D);
+  const totHeld = balRets.reduce((a, r) => a + balTot(r.id, D, 1), 0);
   return `<div class="bar" style="margin-bottom:12px">
   <label style="cursor:pointer">Business date<input type="date" value="${D}" style="cursor:pointer" onclick="try{this.showPicker()}catch(e){}" onchange="setMasterDate(this.value)"></label>
   ${D !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button>` : ''}
 </div>
 <div class="cards"><div class="card"><b style="font-size:26px;color:var(--g)">${totHeld}</b><span>Total Crates Held on ${fd(D)}</span></div></div>
 <div class="box"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>⚠ Alerts</b><button class="s" onclick="openBatchZeroModal()">🎒 Manage Bag Retailers</button></div><span class="note">(high balance ≥ ${S.cfg.hi}, or no return for ${S.cfg.days}+ days)</span>${alertTable(A)}</div>
-<div class="tw"><table><tr><th class="l">Retailer</th><th style="text-align:right" title="Crates with retailer before today">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th style="text-align:right" title="Crates delivered today with milk">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th style="text-align:right" title="Empty crates returned today">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th style="text-align:right" title="Total crates currently with retailer">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th><th style="text-align:center">Action</th></tr>${S.ret.map(r => { const x = dayTot(r.id, D); return `<tr><td class="l">${esc(r.name)}<small class="note"> ${r.route}</small></td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.o}</td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.iss}</td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.rt}</td><td class="${x.c < 0 ? 'neg' : ''}" style="cursor:pointer;text-align:right;font-weight:bold" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.c}</td><td style="text-align:center"><button class="s" onclick="openCrateModal('${r.id}')" title="Click to edit crates for ${esc(r.name)}" style="font-weight:600">✏️ Manage</button></td></tr>`; }).join('')}</table></div>`;
+<div class="tw"><table><tr><th class="l">Retailer</th><th style="text-align:right" title="Crates with retailer before today">Prev. Crates<br><span style="font-size:10px;font-weight:normal">(मागील)</span></th><th style="text-align:right" title="Crates delivered today with milk">Given Today<br><span style="font-size:10px;font-weight:normal">(आज दिले)</span></th><th style="text-align:right" title="Empty crates returned today">Returned<br><span style="font-size:10px;font-weight:normal">(परत आले)</span></th><th style="text-align:right" title="Total crates currently with retailer">Total Balance<br><span style="font-size:10px;font-weight:normal">(एकूण बाकी)</span></th><th style="text-align:center">Action</th></tr>${balRets.map(r => { const x = dayTot(r.id, D); return `<tr><td class="l">${esc(r.name)}<small class="note"> ${r.route}</small></td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.o}</td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.iss}</td><td style="cursor:pointer;text-align:right" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.rt}</td><td class="${x.c < 0 ? 'neg' : ''}" style="cursor:pointer;text-align:right;font-weight:bold" onclick="openCrateModal('${r.id}')" title="Click to view/manage crates">${x.c}</td><td style="text-align:center"><button class="s" onclick="openCrateModal('${r.id}')" title="Click to edit crates for ${esc(r.name)}" style="font-weight:600">✏️ Manage</button></td></tr>`; }).join('')}</table></div>`;
 }
 
 function tLed() {
+  const ledRets = activeRets(D);
   const R = rows().filter(t => (!fR || t.r == fR)).reverse();
-  return `<div class="box"><b>Record crate movement</b><div class="bar" style="margin-top:8px"><label>Date<input type="date" id="nd" value="${D}"></label><label>Retailer<select id="nr">${S.ret.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label><label>Issued<input id="ni" type="number" min="0" value="0" style="width:70px"></label><label>Returned<input id="nt" type="number" min="0" value="0" style="width:70px"></label><label>Note<input id="nn" style="width:180px"></label><button class="p" onclick="addTx()">Add</button></div></div>
-<div class="bar"><label>Retailer<select onchange="fR=this.value;go()"><option value="">All</option>${S.ret.map(r => `<option value="${r.id}" ${fR == r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label></div>
+  return `<div class="box"><b>Record crate movement</b><div class="bar" style="margin-top:8px"><label>Date<input type="date" id="nd" value="${D}"></label><label>Retailer<select id="nr">${ledRets.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label><label>Issued<input id="ni" type="number" min="0" value="0" style="width:70px"></label><label>Returned<input id="nt" type="number" min="0" value="0" style="width:70px"></label><label>Note<input id="nn" style="width:180px"></label><button class="p" onclick="addTx()">Add</button></div></div>
+<div class="bar"><label>Retailer<select onchange="fR=this.value;go()"><option value="">All</option>${ledRets.map(r => `<option value="${r.id}" ${fR == r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label></div>
 <div class="tw"><table><tr><th class="l">Date</th><th class="l">Retailer</th><th>Opening</th><th>Issued</th><th>Returned</th><th>Closing</th><th class="l">Source / note</th><th></th></tr>
 ${R.map(t => `<tr class="${t.void ? 'void' : ''}"><td class="l">${fd(t.date)}</td><td class="l">${esc(RT(t.r).name)}</td><td>${t.void ? '–' : t.o}</td><td>${t.iss}</td><td>${t.ret}</td><td class="${t.c < 0 ? 'neg' : ''}"><b>${t.void ? '–' : t.c}</b></td><td class="l">${t.src}${t.note ? ' · ' + esc(t.note) : ''}</td><td>${t.void ? '<span class="pill r">void</span>' : `<button class="s" onclick="edTx(${t.id})">Edit</button> <button class="s" onclick="voidTx(${t.id})">Void</button>`}</td></tr>`).join('')}</table></div><p class="note">Closing = Opening + Issued − Returned.</p>`;
 }
@@ -2430,7 +2452,7 @@ function voidTx(id) {
 }
 
 function tCap() {
-  return `<div class="box"><b>Pouches per crate</b><div class="tw" style="margin-top:8px"><table><tr><th class="l">Brand</th><th class="l">Product / variant</th><th>Rate ₹</th><th>Pouches per crate</th></tr>${activeProds().map(p => `<tr><td class="l">${p.brand}</td><td class="l">${p.name}</td><td>${p.rate}</td><td><input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)"></td></tr>`).join('')}</table></div></div>
+  return `<div class="box"><b>Pouches per crate</b><div class="tw" style="margin-top:8px"><table><tr><th class="l">Brand</th><th class="l">Product / variant</th><th>Rate ₹</th><th>Pouches per crate</th></tr>${activeProds(D).map(p => `<tr><td class="l">${p.brand}</td><td class="l">${p.name}</td><td>${p.rate}</td><td><input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)"></td></tr>`).join('')}</table></div></div>
 <div class="box"><b>Alert &amp; bill policy</b><div class="bar" style="margin-top:8px"><label>High balance at (crates)<input type="number" value="${S.cfg.hi}" onchange="S.cfg.hi=+this.value||1;save()"></label><label>No return after (days)<input type="number" value="${S.cfg.days}" onchange="S.cfg.days=+this.value||1;save()"></label><label>Crate deposit/charge per issued crate (₹)<input type="number" min="0" value="${S.cfg.dep}" onchange="S.cfg.dep=Math.max(0,+this.value||0);save()"></label></div></div>`;
 }
 
@@ -2446,12 +2468,12 @@ function repData() {
   const { m, f, t } = RP, out = [];
   if (m == 'date') {
     for (let d = f; d <= t; d = addD(d, 1)) {
-      const X = act().filter(x => x.date == d), o = S.ret.reduce((a, r) => a + balTot(r.id, d), 0), i = sum(X, 'iss'), r = sum(X, 'ret');
+      const X = act().filter(x => x.date == d), o = activeRets(d).reduce((a, r) => a + balTot(r.id, d), 0), i = sum(X, 'iss'), r = sum(X, 'ret');
       out.push([fd(d), 'All', o, i, r, o + i - r]);
     }
     return out;
   }
-  S.ret.forEach(r => {
+  activeRets(f).forEach(r => {
     const o = balTot(r.id, f), X = act().filter(x => x.r == r.id && x.date >= f && x.date <= t), i = sum(X, 'iss'), rr = sum(X, 'ret');
     out.push([r.name, r.id, o, i, rr, o + i - rr]);
   });
@@ -2499,6 +2521,9 @@ function fix() {
   (S.prod || []).forEach(p => {
     if (p.isActive === undefined) p.isActive = p.is_active !== false;
   });
+  (S.ret || []).forEach(r => {
+    if (r.isActive === undefined) r.isActive = r.is_active !== false;
+  });
   if (!Array.isArray(S.regBrands) || !S.regBrands.length) {
     S.regBrands = ['Gokul', 'Chitale', 'Amul', 'Shivanand'];
   }
@@ -2510,10 +2535,11 @@ const T = (h, r, l = 1) => `<div class="tw"><table><tr>${h.map((x, i) => `<th cl
 function pReq() {
   const bagNames = new Set();
   let totBagPouches = 0;
-  const reqProds = getOrderedProds().filter(p => p.isActive !== false || S.ret.some(r => (ord(r.id, p.id) || 0) > 0));
+  const reqRets = activeRets(D);
+  const reqProds = getOrderedProds(S.prod, D).filter(p => isEntityVisibleInMonth(p, D) || reqRets.some(r => (ord(r.id, p.id) || 0) > 0));
   const R = reqProds.map(p => {
     let tCrate = 0, tBag = 0, retCount = 0, val = 0;
-    S.ret.forEach(r => {
+    reqRets.forEach(r => {
       const q = ord(r.id, p.id) || 0;
       if (q > 0) {
         retCount++;
@@ -2560,27 +2586,35 @@ function reopen() {
 
 function pRet() {
   const q = RQ.toLowerCase();
-  const totalRet = S.ret.length;
-  return `<h1>Retailers</h1><div class="bar"><label>Search<input value="${esc(RQ)}" onchange="RQ=this.value;go()" placeholder="name, route, ID"></label></div><div class="box"><b>Add retailer</b><div class="bar" style="margin-top:6px"><label>Shop name<input id="an"></label><label>Route<input id="ar" style="width:100px"></label><label>Mobile<input id="am" style="width:110px"></label><label>Opening balance ₹<input id="ab" type="number" value="0" style="width:100px"></label><button class="p" onclick="addRet()">Add</button></div></div>` + T(['Sr. No.', 'ID', 'Shop', 'Route', 'Mobile', 'Outstanding', 'Crates held', 'Action'], S.ret.filter(r => (r.name + r.id + r.route + (r.mob || '')).toLowerCase().includes(q)).map(r => {
-    const idx = S.ret.indexOf(r);
+  const visibleRets = activeRets(D);
+  const totalRet = visibleRets.length;
+  return `<h1>Retailers</h1><div class="bar"><label>Search<input value="${esc(RQ)}" onchange="RQ=this.value;go()" placeholder="name, route, ID"></label></div><div class="box"><b>Add retailer</b><div class="bar" style="margin-top:6px"><label>Shop name<input id="an"></label><label>Route<input id="ar" style="width:100px"></label><label>Mobile<input id="am" style="width:110px"></label><label>Opening balance ₹<input id="ab" type="number" value="0" style="width:100px"></label><button class="p" onclick="addRet()">Add</button></div></div>` + T(['Sr. No.', 'ID', 'Shop', 'Route', 'Mobile', 'Outstanding', 'Crates held', 'Action'], visibleRets.filter(r => (r.name + r.id + r.route + (r.mob || '')).toLowerCase().includes(q)).map(r => {
+    const idx = visibleRets.indexOf(r);
     const srCell = `<div style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">
       <input type="number" min="1" max="${totalRet}" value="${idx + 1}" data-rid="${esc(r.id)}" onchange="setRetailerSerial(this.dataset.rid, this.value)" style="width:54px;padding:3px 6px;text-align:center;font-weight:700" title="Set serial number for ${esc(r.name)}">
       ${idx > 0 ? `<button type="button" class="s" data-rid="${esc(r.id)}" onclick="moveRetailerOrder(this.dataset.rid, -1)" title="Move Up">▲</button>` : ''}
       ${idx < totalRet - 1 ? `<button type="button" class="s" data-rid="${esc(r.id)}" onclick="moveRetailerOrder(this.dataset.rid, 1)" title="Move Down">▼</button>` : ''}
     </div>`;
-    return [srCell, r.id, esc(r.name), r.route, r.mob || '–', fb(outst(r.id)), held(r.id), `<button class="s" onclick="editRet('${r.id}')">Edit</button> <button class="s" onclick="openRetailerRatesModal('${r.id}')" title="Custom milk rates for this retailer" style="margin-left:4px">💰 Rates</button>`];
+    const delBadge = isEntityScheduledDelete(r, D) ? ` <span class="pill r" style="font-size:10px;margin-left:4px">Deleted · Stays till ${esc(r.deletedMonth)}</span>` : '';
+    const actBtns = isEntityScheduledDelete(r, D)
+      ? `<button class="s" onclick="editRet('${r.id}')">Edit</button> <button class="s" onclick="restoreRet('${r.id}')" title="Restore this retailer" style="margin-left:4px">↩️ Restore</button>`
+      : `<button class="s" onclick="editRet('${r.id}')">Edit</button> <button class="s" onclick="openRetailerRatesModal('${r.id}')" title="Custom milk rates for this retailer" style="margin-left:4px">💰 Rates</button>`;
+    return [srCell, r.id, esc(r.name) + delBadge, r.route, r.mob || '–', fb(outst(r.id)), held(r.id), actBtns];
   }), 5);
 }
 
 function setRetailerSerial(rid, newPos) {
-  const curIdx = S.ret.findIndex(x => x.id === rid);
+  const visibleRets = activeRets(D);
+  const curIdx = visibleRets.findIndex(x => x.id === rid);
   if (curIdx === -1) return;
   const num = parseInt(newPos, 10);
   if (isNaN(num)) { go(); return; }
-  const targetIdx = Math.max(0, Math.min(S.ret.length - 1, num - 1));
+  const targetIdx = Math.max(0, Math.min(visibleRets.length - 1, num - 1));
   if (targetIdx === curIdx) { go(); return; }
-  const [moved] = S.ret.splice(curIdx, 1);
-  S.ret.splice(targetIdx, 0, moved);
+  const [moved] = visibleRets.splice(curIdx, 1);
+  visibleRets.splice(targetIdx, 0, moved);
+  const visSet = new Set(visibleRets.map(x => x.id));
+  S.ret = [...visibleRets, ...(S.ret || []).filter(x => !visSet.has(x.id))];
   log('Retailer order changed', `${moved.name} moved to serial #${targetIdx + 1}`);
   save();
   go();
@@ -2588,7 +2622,8 @@ function setRetailerSerial(rid, newPos) {
 }
 
 function moveRetailerOrder(rid, dir) {
-  const curIdx = S.ret.findIndex(x => x.id === rid);
+  const visibleRets = activeRets(D);
+  const curIdx = visibleRets.findIndex(x => x.id === rid);
   if (curIdx === -1) return;
   setRetailerSerial(rid, curIdx + 1 + dir);
 }
@@ -2597,13 +2632,17 @@ function editRet(id) {
   const r = RT(id);
   if (!r) return;
   const d = $('#dlg');
+  const isDel = isEntityScheduledDelete(r, D);
   d.innerHTML = `<h3>Edit Retailer (${esc(r.id)})</h3>
+    ${isDel ? `<div style="background:var(--rl);color:var(--rd);border:1px solid var(--rd);border-radius:6px;padding:8px 10px;font-size:12px;margin-bottom:10px">🗑️ Marked for deletion — stays until end of <b>${esc(r.deletedMonth)}</b> for monthly reports, then removed next month.</div>` : ''}
     <label>Shop name<input id="ed_rn" value="${esc(r.name)}"></label>
     <label>Route<input id="ed_rr" value="${esc(r.route || '')}"></label>
     <label>Mobile<input id="ed_rm" value="${esc(r.mob || '')}"></label>
     <label>Opening balance ₹<input id="ed_rb" type="number" value="${r.prevOut || 0}"></label>
     <div class="bar" style="margin-top:16px;display:flex;justify-content:space-between;align-items:center">
-      <button class="s" style="color:var(--rd);border-color:var(--rd)" onclick="$('#dlg').close();delRet('${r.id}')">🗑️ Delete Retailer</button>
+      ${isDel
+        ? `<button class="s" onclick="$('#dlg').close();restoreRet('${r.id}')">↩️ Restore Retailer</button>`
+        : `<button class="s" style="color:var(--rd);border-color:var(--rd)" onclick="$('#dlg').close();delRet('${r.id}')">🗑️ Delete Retailer</button>`}
       <div style="display:inline-flex;gap:8px">
         <button type="button" class="s" onclick="$('#dlg').close();openRetailerRatesModal('${r.id}')">💰 Edit Milk Pricing</button>
         <button class="p" onclick="saveEditRet('${r.id}')">Save Changes</button>
@@ -2631,39 +2670,45 @@ function saveEditRet(id) {
 }
 
 function delRet(id) {
-  const r = RT(id);
+  const r = (S.ret || []).find(x => x.id == id);
   if (!r) return;
+  const delDate = D || TODAY;
+  const delMonth = delDate.slice(0, 7);
 
   // 1st Confirmation
   if (!confirm(`Are you sure you want to delete retailer "${r.name}" (${r.id})?`)) return;
 
   // 2nd Confirmation (Double Verification)
-  if (!confirm(`Final Confirmation: Are you really sure you want to permanently delete "${r.name}"? All associated orders and crate records will be removed.`)) return;
+  if (!confirm(`Confirm Deletion: "${r.name}" will stay until the end of ${delMonth} so it appears in monthly reports and all previous data is preserved. From next month onwards, this retailer will be removed.`)) return;
 
-  const name = r.name;
-  S.ret = S.ret.filter(x => x.id !== id);
-  for (const date in S.orders) {
-    if (S.orders[date] && S.orders[date][id]) {
-      delete S.orders[date][id];
-    }
-  }
-  if (S.pay) S.pay = S.pay.filter(x => x.r !== id);
-  if (S.tx) S.tx = S.tx.filter(x => x.r !== id);
-  if (S.intake) S.intake = S.intake.filter(x => x.r !== id);
-  if (BL === id) BL = S.ret[0] ? S.ret[0].id : '';
-  if (RS === id) RS = '';
+  r.isActive = false;
+  r.deletedAt = delDate;
+  r.deletedMonth = delMonth;
 
-  log('Retailer deleted', `${name} (${id})`);
+  log('Retailer deleted', `${r.name} (${id}) (stays till ${delMonth}, removed from next month; previous records preserved)`);
   save();
   go();
-  toast(`Retailer "${name}" deleted successfully`);
+  toast(`🗑️ Retailer "${r.name}" will stay till ${delMonth} and be removed next month`);
+}
+
+function restoreRet(id) {
+  const r = (S.ret || []).find(x => x.id == id);
+  if (!r) return;
+  r.isActive = true;
+  delete r.deletedAt;
+  delete r.deletedMonth;
+  log('Retailer restored', `${r.name} (${id})`);
+  save();
+  go();
+  toast(`↩️ Retailer "${r.name}" restored`);
 }
 
 function addRet() {
   const n = $('#an').value.trim();
   if (!n) return toast('Enter shop name');
-  const id = 'R' + (Math.max(...S.ret.map(r => +r.id.slice(1))) + 1);
-  S.ret.push({ id, name: n, route: $('#ar').value || '–', mob: $('#am').value, prevOut: +$('#ab').value || 0, open: Object.fromEntries(BR.map(b => [b, 0])) });
+  const maxNum = (S.ret && S.ret.length) ? Math.max(...S.ret.map(r => parseInt(String(r.id).slice(1), 10) || 100)) : 100;
+  const id = 'R' + (maxNum + 1);
+  S.ret.push({ id, name: n, route: $('#ar').value || '–', mob: $('#am').value, prevOut: +$('#ab').value || 0, open: Object.fromEntries(BR.map(b => [b, 0])), isActive: true });
   log('Retailer added', n);
   save();
   go();
@@ -2673,8 +2718,9 @@ const openR = id => { RS = id; rtab = 'ov'; page = 'ret'; go(); };
 
 function pProf() {
   const r = RT(RS), TB = [['ov', 'Overview'], ['ord', 'Orders'], ['bl', 'Bills'], ['py', 'Payments'], ['cr', 'Crate Ledger'], ['lg', 'Account Ledger']];
+  const stPill = r.deletedMonth ? `<span class="pill r">Deleted · Stays till ${esc(r.deletedMonth)}</span>` : '<span class="pill">Active</span>';
   let b;
-  if (rtab == 'ov') b = `<div class="cards"><div class="card"><b>${fb(outst(r.id))}</b><span>Outstanding</span></div><div class="card"><b>${balTot(r.id, D, 1)}</b><span>Total crates held on ${fd(D)}</span></div></div><div class="box">Route: ${r.route} · Mobile: ${r.mob || '–'} · Opening balance ${inr(r.prevOut || 0)} · <span class="pill">Active</span></div>`;
+  if (rtab == 'ov') b = `<div class="cards"><div class="card"><b>${fb(outst(r.id))}</b><span>Outstanding</span></div><div class="card"><b>${balTot(r.id, D, 1)}</b><span>Total crates held on ${fd(D)}</span></div></div><div class="box">Route: ${r.route} · Mobile: ${r.mob || '–'} · Opening balance ${inr(r.prevOut || 0)} · ${stPill}</div>`;
   else if (rtab == 'ord') b = T(['Date', 'Time', 'Source', 'Items', 'Status'], S.intake.filter(o => o.r == r.id).map(o => [fd(o.date), o.time, o.src, Object.entries(o.items).map(([k, v]) => pn(k) + ': ' + v).join(', '), o.st]), 1);
   else if (rtab == 'bl') b = T(['Invoice', 'Date', 'Amount'], billed(r.id, D) ? [[inv(r.id, D), fd(D), inr(billed(r.id, D))]] : [], 1) + `<div class="bar" style="margin-top:8px"><button onclick="BL='${r.id}';nav('bill')">Open bill</button></div>`;
   else if (rtab == 'py') b = T(['Date', 'Amount', 'Method', 'Ref', 'Applied to'], S.pay.filter(x => x.r == r.id && !x.void).map(x => [fd(x.date), inr(x.amt), x.m, x.ref, x.al]), 1);
@@ -2695,14 +2741,14 @@ function pProf() {
   return `<h1>${esc(r.name)} <small class="note">${r.id}</small></h1><div class="bar"><button onclick="RS='';go()">← All retailers</button></div><div class="tabs">${TB.map(t => `<button class="${rtab == t[0] ? 'on' : ''}" onclick="rtab='${t[0]}';go()">${t[1]}</button>`).join('')}</div>` + b;
 }
 
-function allBrands() {
-  return Array.from(new Set([...BR, ...(S.regBrands || []), ...activeProds().map(p => p.brand).filter(Boolean)])).sort();
+function allBrands(monthStr = D) {
+  return Array.from(new Set([...BR, ...getOrderedBrandsForMonth(monthStr), ...activeProds(monthStr).map(p => p.brand).filter(Boolean)])).sort();
 }
 
 function pProd() {
-  const brandsList = allBrands();
-  const prods = activeProds();
-  const orderedBrands = syncRegBrandsFromProds();
+  const brandsList = allBrands(D);
+  const prods = activeProds(D);
+  const orderedBrands = getOrderedBrandsForMonth(D);
 
   const brandSections = orderedBrands.map((b, idx) => {
     const brandProds = prods.filter(p => (p.brand || '').trim().toLowerCase() === b.toLowerCase());
@@ -2727,10 +2773,10 @@ function pProd() {
       </div>
       ${T(['Brand', 'Product', 'Rate ₹', 'Pouches / crate', 'Action'], brandProds.map(p => [
         `<input list="brandDatalist" value="${esc(p.brand)}" style="width:130px;font-weight:600" onchange="setBrand('${p.id}',this.value)" placeholder="Brand">`,
-        `<input value="${esc(p.name)}" style="width:165px;font-weight:500" onchange="setProdName('${p.id}',this.value)" placeholder="Product name">`,
+        `<div style="display:inline-flex;align-items:center;gap:6px"><input value="${esc(p.name)}" style="width:165px;font-weight:500" onchange="setProdName('${p.id}',this.value)" placeholder="Product name">${isEntityScheduledDelete(p, D) ? `<span class="pill r" style="font-size:10px">Deleted · Stays till ${esc(p.deletedMonth)}</span>` : ''}</div>`,
         `<input type="number" min="0" step="any" value="${p.rate}" style="width:85px" onchange="setRate('${p.id}',this.value)">`,
         `<input type="number" min="1" value="${p.cap}" style="width:70px" onchange="setCap('${p.id}',this.value)">`,
-        `<div style="display:flex;gap:6px;justify-content:center;white-space:nowrap"><button type="button" class="s" onclick="openEditProdModal('${p.id}')" title="Edit product details">✏️ Edit</button><button type="button" class="s danger" onclick="confirmDeleteProd('${p.id}')" title="Delete product">🗑️ Delete</button></div>`
+        `<div style="display:flex;gap:6px;justify-content:center;white-space:nowrap"><button type="button" class="s" onclick="openEditProdModal('${p.id}')" title="Edit product details">✏️ Edit</button>${isEntityScheduledDelete(p, D) ? `<button type="button" class="s" onclick="restoreProd('${p.id}')" title="Restore product">↩️ Restore</button>` : `<button type="button" class="s danger" onclick="confirmDeleteProd('${p.id}')" title="Delete product">🗑️ Delete</button>`}</div>`
       ]), 2)}
     </div>`;
   }).join('');
@@ -2793,7 +2839,7 @@ function pProd() {
             </tr>
           </thead>
           <tbody>
-            ${S.ret.map(r => {
+            ${activeRets(D).map(r => {
               const customObj = (S.retRates && S.retRates[r.id]) ? S.retRates[r.id] : {};
               const customKeys = Object.keys(customObj).filter(k => customObj[k] != null && customObj[k] !== '');
               const count = customKeys.length;
@@ -2869,7 +2915,7 @@ function openRetailerRatesModal(rId) {
           </tr>
         </thead>
         <tbody>
-          ${getOrderedProds(activeProds()).map(p => {
+          ${getOrderedProds(activeProds(D), D).map(p => {
             const hasCustom = customObj[p.id] != null && customObj[p.id] !== '';
             const val = hasCustom ? customObj[p.id] : '';
             return `
@@ -2903,7 +2949,7 @@ function openRetailerRatesModal(rId) {
 
   window.resetAllRetRates = (rid) => {
     if (!confirm('Reset all custom rates for this retailer back to standard normal rates?')) return;
-    getOrderedProds(activeProds()).forEach(p => {
+    getOrderedProds(activeProds(D), D).forEach(p => {
       const el = $('#ret_rate_' + p.id);
       if (el) {
         el.value = '';
@@ -2917,12 +2963,12 @@ function openRetailerRatesModal(rId) {
     const prevCustom = S.retRates[rid] || {};
     const newRates = {};
     let count = 0;
-    S.prod.filter(p => p.isActive === false).forEach(p => {
+    S.prod.filter(p => !isEntityVisibleInMonth(p, D)).forEach(p => {
       if (prevCustom[p.id] != null && prevCustom[p.id] !== '') {
         newRates[p.id] = prevCustom[p.id];
       }
     });
-    getOrderedProds(activeProds()).forEach(p => {
+    getOrderedProds(activeProds(D), D).forEach(p => {
       const el = $('#ret_rate_' + p.id);
       if (el && el.value.trim() !== '') {
         const val = Math.max(0, +el.value || 0);
@@ -3081,6 +3127,7 @@ function saveEditProdModal(id) {
 function confirmDeleteProd(id) {
   const p = S.prod.find(x => x.id == id);
   if (!p) return;
+  const delMonth = (D || TODAY).slice(0, 7);
   const d = $('#dlg');
   d.style.maxWidth = '460px';
   d.style.width = '92vw';
@@ -3093,7 +3140,7 @@ function confirmDeleteProd(id) {
       Are you sure you want to delete <b>${esc(p.brand)} – ${esc(p.name)}</b> (₹${p.rate}, ${p.cap}/crate)?
     </p>
     <div style="background:var(--gl);border:1px solid var(--bd);border-radius:6px;padding:10px 12px;font-size:12px;line-height:1.5;margin-bottom:14px">
-      🛡️ <b>Safe Archive:</b> Previous bills, daily records, monthly sheets, and retailer balances will <b>NOT</b> be changed. This product will only be hidden from active lists going forward.
+      🛡️ <b>Safe Month-End Deletion:</b> Previous records, bills, monthly sheets, and retailer balances will <b>NOT</b> be deleted. This product will stay active through <b>${esc(delMonth)}</b> so it shows in this month's reports, and will be removed starting <b>next month</b>.
     </div>
     <div class="bar" style="justify-content:flex-end;margin-bottom:0">
       <button type="button" onclick="$('#dlg').close()">Cancel</button>
@@ -3106,24 +3153,34 @@ function confirmDeleteProd(id) {
 function executeDeleteProd(id) {
   const p = S.prod.find(x => x.id == id);
   if (!p) return;
+  const delDate = D || TODAY;
+  const delMonth = delDate.slice(0, 7);
   p.isActive = false;
+  p.deletedAt = delDate;
+  p.deletedMonth = delMonth;
 
-  // If this brand has no remaining active products, remove it from Daily Register brands (keeping at least 1 if possible)
-  const remainingForBrand = activeProds().some(x => x.brand.toLowerCase() === (p.brand || '').toLowerCase());
-  if (!remainingForBrand && Array.isArray(S.regBrands) && S.regBrands.length > 1) {
-    const filtered = S.regBrands.filter(b => b.toLowerCase() !== (p.brand || '').toLowerCase());
-    if (filtered.length > 0) S.regBrands = filtered;
-  }
-
-  log('Product deleted', `${p.brand} - ${p.name} (archived, previous records preserved)`);
+  log('Product deleted', `${p.brand} - ${p.name} (stays till ${delMonth}, removed from next month; previous records preserved)`);
   save();
   $('#dlg').close();
   go();
-  toast(`🗑️ Product "${p.brand} ${p.name}" deleted (previous records preserved)`);
+  toast(`🗑️ Product "${p.brand} ${p.name}" will stay till ${delMonth} and be removed next month`);
+}
+
+function restoreProd(id) {
+  const p = S.prod.find(x => x.id == id);
+  if (!p) return;
+  p.isActive = true;
+  delete p.deletedAt;
+  delete p.deletedMonth;
+  ensureRegBrand(p.brand);
+  log('Product restored', `${p.brand} - ${p.name}`);
+  save();
+  go();
+  toast(`↩️ Product "${p.brand} ${p.name}" restored`);
 }
 
 function setBrandSerial(brand, newPos) {
-  const brands = syncRegBrandsFromProds();
+  const brands = getOrderedBrandsForMonth(D);
   const curIdx = brands.findIndex(x => x.toLowerCase() === (brand || '').trim().toLowerCase());
   if (curIdx === -1) return;
   const num = parseInt(newPos, 10);
@@ -3132,7 +3189,8 @@ function setBrandSerial(brand, newPos) {
   if (targetIdx === curIdx) { go(); return; }
   const [moved] = brands.splice(curIdx, 1);
   brands.splice(targetIdx, 0, moved);
-  S.regBrands = brands;
+  const brandSet = new Set(brands.map(x => x.toLowerCase()));
+  S.regBrands = [...brands, ...(S.regBrands || []).filter(b => !brandSet.has((b || '').trim().toLowerCase()))];
   log('Brand order changed', `${moved} moved to serial #${targetIdx + 1}`);
   save();
   go();
@@ -3140,7 +3198,7 @@ function setBrandSerial(brand, newPos) {
 }
 
 function moveBrandOrder(brand, dir) {
-  const brands = syncRegBrandsFromProds();
+  const brands = getOrderedBrandsForMonth(D);
   const curIdx = brands.findIndex(x => x.toLowerCase() === (brand || '').trim().toLowerCase());
   if (curIdx === -1) return;
   setBrandSerial(brand, curIdx + 1 + dir);
@@ -3149,7 +3207,7 @@ function moveBrandOrder(brand, dir) {
 function addProdBrand() {
   const b = ($('#newProdBrand').value || '').trim();
   if (!b) return toast('कृपया ब्रँडचे नाव प्रविष्ट करा / Please enter brand name');
-  const existsInProds = activeProds().some(p => (p.brand || '').trim().toLowerCase() === b.toLowerCase());
+  const existsInProds = activeProds(D).some(p => (p.brand || '').trim().toLowerCase() === b.toLowerCase());
   const existsInReg = Array.isArray(S.regBrands) && S.regBrands.some(x => (x || '').trim().toLowerCase() === b.toLowerCase());
   if (existsInProds && existsInReg) return toast(`Brand "${b}" already exists`);
   if (!existsInProds) {
@@ -3207,9 +3265,10 @@ function updatePayDueHint() {
 function pPay() {
   const pd = S.pay.filter(x => x.date == D && !x.void), cash = pd.filter(x => x.m == 'Cash').reduce((a, x) => a + x.amt, 0), all = pd.reduce((a, x) => a + x.amt, 0);
   const prevD = addD(D, -1);
-  const totOut = S.ret.reduce((a, r) => a + Math.max(0, coR(r.id, D)), 0);
-  const totAdv = S.ret.reduce((a, r) => a + Math.max(0, -coR(r.id, D)), 0);
-  const statusRows = S.ret.map(r => {
+  const payRets = activeRets(D);
+  const totOut = payRets.reduce((a, r) => a + Math.max(0, coR(r.id, D)), 0);
+  const totAdv = payRets.reduce((a, r) => a + Math.max(0, -coR(r.id, D)), 0);
+  const statusRows = payRets.map(r => {
     const prev = coR(r.id, prevD);
     const tod = billed(r.id, D);
     const tot = prev + tod;
@@ -3231,7 +3290,7 @@ function pPay() {
   ${D !== TODAY ? `<span class="pill a">Viewing till ${fd(D)}</span>` : ''}
 </div>
 <div class="cards"><div class="card"><b>${inr(cash)}</b><span>Cash on ${fd(D)}</span></div><div class="card"><b>${inr(all - cash)}</b><span>Online on ${fd(D)}</span></div><div class="card"><b>${inr(totOut)}</b><span>Total outstanding (till ${fd(D)})</span></div><div class="card"><b>${inr(totAdv)}</b><span>Advance credits (till ${fd(D)})</span></div></div>
-<div class="box"><b>Record payment</b><div class="bar" style="margin-top:6px"><label>Date<input type="date" id="yd" value="${D}" onchange="updatePayDueHint()"></label><label>Retailer<select id="yr" onchange="updatePayDueHint()">${S.ret.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label><label>Amount ₹<input id="ya" type="number" min="0" step="any" style="width:100px" oninput="updatePayDueHint()"></label><label>Method<select id="ym">${S.cfg.pm.split(',').map(m => `<option>${m.trim()}</option>`).join('')}</select></label><label>Reference<input id="yf" style="width:110px"></label><label>Apply to<select id="yl"><option>Account</option><option>Invoice ${D}</option></select></label><button class="p" onclick="recPay()">Record</button></div><div id="payDueHint" style="margin-top:6px;font-size:12px;color:var(--mu)"></div></div>
+<div class="box"><b>Record payment</b><div class="bar" style="margin-top:6px"><label>Date<input type="date" id="yd" value="${D}" onchange="updatePayDueHint()"></label><label>Retailer<select id="yr" onchange="updatePayDueHint()">${payRets.map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('')}</select></label><label>Amount ₹<input id="ya" type="number" min="0" step="any" style="width:100px" oninput="updatePayDueHint()"></label><label>Method<select id="ym">${S.cfg.pm.split(',').map(m => `<option>${m.trim()}</option>`).join('')}</select></label><label>Reference<input id="yf" style="width:110px"></label><label>Apply to<select id="yl"><option>Account</option><option>Invoice ${D}</option></select></label><button class="p" onclick="recPay()">Record</button></div><div id="payDueHint" style="margin-top:6px;font-size:12px;color:var(--mu)"></div></div>
 <div class="box" style="margin-bottom:14px"><b>Retailer Bills & Carry-Forward Outstanding (${fd(D)})</b><div style="margin-top:8px">${T(['Retailer', 'Prev. Outstanding', "Today's Bill", 'Total', `Paid (${fd(D)})`, 'Next Day Outstanding', 'Status'], statusRows.map(x => [esc(x.r.name), inr(x.prev), inr(x.tod), `<b>${inr(x.tot)}</b>`, inr(x.pdDay), `<b style="color:${x.rem > 0 ? 'var(--rd)' : 'var(--g)'}">${inr(x.rem)}</b>`, x.st]), 1)}</div></div>` + T(['Receipt', 'Date', 'Retailer', 'Amount', 'Method', 'Ref', 'Applied to', ''], visiblePays.map(x => [`RC-${x.id}`, fd(x.date), esc(RT(x.r).name), inr(x.amt), x.m, esc(x.ref), x.al, x.void ? '<span class="pill r">voided</span>' : `<button class="s" onclick="showRc(${x.id})">Receipt</button> <button class="s" onclick="voidPay(${x.id})">Void</button>`]), 2);
 }
 
@@ -3267,7 +3326,7 @@ function showRc(id) {
 function pRep() {
   const O = [['req', 'Daily product-wise requirement'], ['ro', 'Retailer-wise orders'], ['sal', 'Sales & invoices'], ['col', 'Collections'], ['out', 'Retailer outstanding'], ['led', 'Account ledgers'], ['cr', 'Retailer crate balances'], ['rec', 'Reconciliation']];
   let h, r, l = 1;
-  const R = S.ret, P = getOrderedProds().filter(p => p.isActive !== false || R.some(r => (ord(r.id, p.id) || 0) > 0)), tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0), tpVal = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0) * rate(p, D, x.id), 0);
+  const R = activeRets(D), P = getOrderedProds(S.prod, D).filter(p => isEntityVisibleInMonth(p, D) || R.some(r => (ord(r.id, p.id) || 0) > 0)), tp = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0), 0), tpVal = p => R.reduce((a, x) => a + (ord(x.id, p.id) || 0) * rate(p, D, x.id), 0);
   const tpCrate = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? 0 : (ord(x.id, p.id) || 0)), 0);
   const tpBag = p => R.reduce((a, x) => a + (isBagRetailer(x, D) ? (ord(x.id, p.id) || 0) : 0), 0);
   if (RPT == 'req') {
@@ -3480,9 +3539,10 @@ function exportAllMonthlyExcel(targetMM = MM, curDate = (D || TODAY), maxDay = 0
   }
   const wb = XLSX.utils.book_new();
 
-  // 1. Monthly Summary Sheet across all retailers
+  // 1. Monthly Summary Sheet across all retailers active in targetMM
+  const monthRets = activeRets(targetMM);
   const sumHeader = ['Customer ID', 'Customer Name', 'Route', 'Mobile', 'Purchases (₹)', 'Paid Jama (₹)', 'Balance Pending (₹)'];
-  const sumRows = S.ret.map(r => {
+  const sumRows = monthRets.map(r => {
     const sheet = buildCustomerSheetData(r.id, targetMM, maxDay);
     const cs = i => sheet.rows.reduce((a, x) => a + (+x[i] || 0), 0);
     const purchase = cs(sheet.nb);
@@ -3501,7 +3561,7 @@ function exportAllMonthlyExcel(targetMM = MM, curDate = (D || TODAY), maxDay = 0
 
   // 2. Individual Customer Sheets
   const usedNames = new Set(['monthly summary']);
-  S.ret.forEach(r => {
+  monthRets.forEach(r => {
     const sheet = buildCustomerSheetData(r.id, targetMM, maxDay);
     const cs = i => sheet.rows.reduce((a, x) => a + (+x[i] || 0), 0);
     const totRow = [
@@ -3693,10 +3753,11 @@ let MM = TODAY.slice(0, 7), MV = 'sheet', MR2 = 'R101', BD = TODAY;
 const mdays = () => {
   const [y, m] = MM.split('-').map(Number);
   const n = new Date(y, m, 0).getDate();
+  const maxD = (typeof D !== 'undefined' && D > TODAY) ? D : TODAY;
   const o = [];
   for (let i = 1; i <= n; i++) {
     const d = MM + '-' + String(i).padStart(2, '0');
-    if (d <= TODAY || MM < TODAY.slice(0, 7)) o.push(d);
+    if (d <= maxD || MM < maxD.slice(0, 7)) o.push(d);
   }
   return o;
 };
@@ -3705,7 +3766,7 @@ const coR = (r, d) => (RT(r).prevOut || 0) + Object.keys(S.orders).filter(x => x
 
 function pMon() {
   if (MV == 'sheet') return pSheet();
-  const ds = mdays(), R = S.ret, ps = (r, d) => S.prod.reduce((y, p) => y + (((S.orders[d] || {})[r.id] || {})[p.id] || 0), 0), cx = (d, k) => act().filter(t => t.date == d).reduce((a, t) => a + t[k], 0), last = ds[ds.length - 1], co = d => R.reduce((a, r) => a + coR(r.id, d), 0), ad = (a, i) => a.reduce((x, r) => x + r[i], 0);
+  const ds = mdays(), R = activeRets(MM), ps = (r, d) => S.prod.reduce((y, p) => y + (((S.orders[d] || {})[r.id] || {})[p.id] || 0), 0), cx = (d, k) => act().filter(t => t.date == d).reduce((a, t) => a + t[k], 0), last = ds[ds.length - 1], co = d => R.reduce((a, r) => a + coR(r.id, d), 0), ad = (a, i) => a.reduce((x, r) => x + r[i], 0);
   let h, r, mc, tot;
 
   if (MV == 'day') {
@@ -3742,7 +3803,7 @@ function buildCustomerSheetData(rid, monthStr, maxDay = 0) {
   }
 
   const r = RT(rid);
-  const P = getOrderedProds().filter(p => p.isActive !== false || ds.some(d => (((S.orders[d] || {})[rid] || {})[p.id] || 0) > 0));
+  const P = getOrderedProds(S.prod, monthStr).filter(p => isEntityVisibleInMonth(p, monthStr) || ds.some(d => (((S.orders[d] || {})[rid] || {})[p.id] || 0) > 0));
   const nb = P.length + 1;
   const header = ['Date', ...P.map(p => p.brand + ' - ' + p.name), 'Todays Payment', 'Pre. Balance', 'Total Amount', 'Cash Jama', 'Online Jama', 'Total Jama', 'Balance Pending', 'Remarks'];
 
@@ -3793,6 +3854,13 @@ function buildCustomerSheetData(rid, monthStr, maxDay = 0) {
 }
 
 function pSheet() {
+  const monthRets = activeRets(MM);
+  if (monthRets.length && !monthRets.some(x => x.id == MR2)) MR2 = monthRets[0].id;
+  if (!monthRets.length) {
+    return `<h1>Monthly Record (Excel Auto-Sheet)</h1><p class="sub">One sheet per customer matching your exact Excel format. Daily deliveries, payments and previous dues advance row-by-row every day automatically.</p>
+<div class="bar"><label>Month<input type="month" value="${MM}" onchange="MM=this.value||MM;go()"></label></div>
+<div class="box">No active retailers for ${esc(MM)}.</div>`;
+  }
   const sheet = buildCustomerSheetData(MR2, MM);
   const r = RT(MR2);
   const fm = v => typeof v === 'number' ? Math.round(v).toLocaleString('en-IN') : (v || '–');
@@ -3818,7 +3886,7 @@ function pSheet() {
 
   return `<h1>Monthly Record (Excel Auto-Sheet)</h1><p class="sub">One sheet per customer matching your exact Excel format. Daily deliveries, payments and previous dues advance row-by-row every day automatically.</p>
 <div class="bar">
-  <label>Customer<select onchange="MR2=this.value;go()">${S.ret.map(x => `<option value="${x.id}" ${x.id == MR2 ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
+  <label>Customer<select onchange="MR2=this.value;go()">${monthRets.map(x => `<option value="${x.id}" ${x.id == MR2 ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
   <label>Month<input type="month" value="${MM}" onchange="MM=this.value||MM;go()"></label>
   <button class="p" onclick="exportCustomerXLSX()">⬇ Download Excel (.xlsx)</button>
   <button onclick="copy(CSV)">Copy CSV</button>
@@ -4286,7 +4354,7 @@ function openEditBillModal(rid, d) {
   let draft = getBillData(rid, d);
   const origAutoPc = +dayTot(rid, d).o || 0;
   let pcEdited = false, icEdited = false, rcEdited = false, tcEdited = false, bcEdited = false;
-  const prodCatalog = getOrderedProds(activeProds());
+  const prodCatalog = getOrderedProds(activeProds(d), d);
   const prodRateByLabel = Object.fromEntries(prodCatalog.map(p => [billProdName(p).toLowerCase(), rate(p, d, rid)]));
 
   const syncSummaryInputs = () => {
@@ -4635,12 +4703,13 @@ function filterBills(q) {
 function pBill() {
   BD = D;
   const prevBD = addD(BD, -1);
+  const billRets = activeRets(BD);
   setTimeout(() => {
     if (page !== 'bill') return;
-    S.ret.forEach(r => drawBill(document.getElementById('bc_' + r.id), r.id, BD));
+    billRets.forEach(r => drawBill(document.getElementById('bc_' + r.id), r.id, BD));
     if (billQ) filterBills(billQ);
   }, 0);
-  const cards = S.ret.map(r => {
+  const cards = billRets.map(r => {
     const bd = getBillData(r.id, BD);
     const pr = +bd.pr || 0;
     const tod = +bd.todayAmt || 0;
@@ -4663,7 +4732,7 @@ function pBill() {
       </div>
     </div>`;
   }).join('');
-  return `<h1>Daily Bills</h1><div class="bar"><label>Date<input type="date" value="${BD}" onchange="setMasterDate(this.value)"></label>${BD !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button><span class="pill a">Viewing till ${fd(BD)}</span>` : ''}<label>Search<input type="search" id="billSearch" value="${esc(billQ)}" placeholder="Search retailer..." oninput="filterBills(this.value)" style="min-width:200px"></label></div><div class="bills-grid" id="billsGrid">${cards}</div><div id="billsEmpty" class="note" style="display:${S.ret.length ? 'none' : 'block'};padding:18px 0">No bills found.</div>`;
+  return `<h1>Daily Bills</h1><div class="bar"><label>Date<input type="date" value="${BD}" onchange="setMasterDate(this.value)"></label>${BD !== TODAY ? `<button onclick="setMasterDate(TODAY)">Reset to Today</button><span class="pill a">Viewing till ${fd(BD)}</span>` : ''}<label>Search<input type="search" id="billSearch" value="${esc(billQ)}" placeholder="Search retailer..." oninput="filterBills(this.value)" style="min-width:200px"></label></div><div class="bills-grid" id="billsGrid">${cards}</div><div id="billsEmpty" class="note" style="display:${billRets.length ? 'none' : 'block'};padding:18px 0">No bills found.</div>`;
 }
 
 // Translations
